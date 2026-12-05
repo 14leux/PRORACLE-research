@@ -1,7 +1,10 @@
-# Review of screenshot tickets that are fully settled or 36 hours past their last kickoff (docs/TICKETS.md).
+# Review of screenshot tickets that are fully settled (3 hours after the last result) or 36 hours past their last
+# kickoff (docs/TICKETS.md).
 #
-# Started by hand only (`workflow_dispatch`). It has no schedule: a schedule would send messages to a person
-# unattended, so it is added in a separate one-line change after the first report has been seen working.
+# Runs every 30 minutes on the default branch and can still be started by hand (`workflow_dispatch`, a dry run
+# unless told otherwise). A scheduled run is always a real one: it sends the Telegram report for each due ticket
+# and records it, so a ticket is never reviewed twice. Only tickets frozen after PRORACLE_REVIEW_FROZEN_AFTER
+# are looked at; with that variable empty nothing is reviewed.
 # Same rules as the runtime workflow (docs/MAINTAINING.md):
 #   - never a pull request, `pull_request_target` or `workflow_run` trigger
 #   - secrets live in the `production` environment, which is limited to the `main` branch
@@ -12,6 +15,8 @@
 name: Ticket review
 
 on:
+  schedule:
+    - cron: "11,41 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -51,7 +56,7 @@ jobs:
 
       - name: Review due tickets and send one Telegram report each (standard library only)
         env:
-          DRY_RUN: ${{ github.event.inputs.dry_run }}
+          DRY_RUN: ${{ github.event_name == 'schedule' && 'false' || github.event.inputs.dry_run }}
           FROZEN_AFTER_INPUT: ${{ github.event.inputs.frozen_after }}
           PRORACLE_REVIEW_FROZEN_AFTER: ${{ vars.PRORACLE_REVIEW_FROZEN_AFTER }}
           PRORACLE_DB_SCHEMA: proracle

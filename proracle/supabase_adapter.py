@@ -674,8 +674,26 @@ class SupabaseRESTStore:
         fixtures = [dict(r, fixture=names.get(str(r["fixture_id"]), {})) for r in fixture_rows]
         return {"fixtures": fixtures, "picks": picks}
 
+    def comparison_inputs(self) -> Mapping[str, Any]:
+        """Every stored ticket, every arm pick, the current outcome of each picked fixture and the model probabilities of the stored predictions (for the review's comparison and luck check)."""
+        tickets = self._fetch_all(
+            "tickets", (("select", "id,ticket_kind,frozen_at,fixture_count"), ("order", "id.asc"))
+        )
+        picks = self._fetch_all(
+            "ticket_arm_picks",
+            (("select", "ticket_id,fixture_id,arm,arm_version,pick,source_prediction_id"), ("order", "created_at.asc,id.asc")),  # oldest first: the first pick seen for an arm and fixture is the earliest
+        )
+        outcomes = self.current_outcomes([str(p["fixture_id"]) for p in picks])
+        prediction_ids = [str(p["source_prediction_id"]) for p in picks if p.get("source_prediction_id")]
+        probabilities = self.prediction_probabilities(prediction_ids) if prediction_ids else {}
+        return {"tickets": tickets, "picks": picks, "outcomes": outcomes, "probabilities": probabilities}
+
     def current_outcomes(self, fixture_ids: Sequence[str]) -> dict[str, str]:
         """The current FINAL outcome of each given fixture that has one (corrections resolved)."""
+        return {fixture_id: outcome for fixture_id, (outcome, _at) in self.current_results(fixture_ids).items()}
+
+    def current_results(self, fixture_ids: Sequence[str]) -> dict[str, tuple[str, datetime]]:
+        """Each given fixture's current FINAL outcome and the time that result became known here."""
         versions: list[ResultVersion] = []
         for chunk in self._chunks(fixture_ids):
             rows = self._fetch_all(
@@ -694,7 +712,7 @@ class SupabaseRESTStore:
             current, _non_final = current_training_results(versions)
         except ValueError:
             raise SupabaseStoreError() from None
-        return {item.fixture_id: item.actual_outcome for item in current}
+        return {item.fixture_id: (item.actual_outcome, item.available_at) for item in current}
 
     def stored_scores(self, fixture_ids: Sequence[str]) -> dict[str, tuple[int, int]]:
         """Regulation-time scores captured for the given fixtures (some may have none)."""
