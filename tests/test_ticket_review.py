@@ -66,6 +66,7 @@ class FakeReviewStore:
         self.appended: list[tuple] = []
         self.fail_append = fail_append
         self.asked_after: list[datetime] = []
+        self.known_at: dict[str, datetime] = {}
 
     def settle(self, ticket: dict, results: str, upto: int | None = None) -> None:
         for k, f in enumerate(ticket["fixtures"][:upto]):
@@ -84,6 +85,10 @@ class FakeReviewStore:
 
     def current_outcomes(self, ids):
         return {f: self.outcomes[f] for f in ids if f in self.outcomes}
+
+    def current_results(self, ids):
+        """Each result known `KICKOFF + 3h` unless a test says otherwise (`known_at`)."""
+        return {f: (self.outcomes[f], self.known_at.get(f, KICKOFF + timedelta(hours=3))) for f in ids if f in self.outcomes}
 
     def stored_scores(self, ids):
         return {f: (2, 1) for f in ids if self.outcomes.get(f) == "HOME_WIN"}
@@ -136,6 +141,52 @@ class DueTests(unittest.TestCase):
         summary, sent, _ = run(store, BEFORE_DUE)
         self.assertEqual((summary["sent"], summary["not_due"]), (1, 0))
         self.assertEqual(len(sent), 1)
+
+    def test_a_fully_settled_ticket_waits_three_hours_after_its_last_result_then_is_sent(self) -> None:
+        t = make_ticket(1)
+        store = FakeReviewStore([t])
+        store.settle(t, "HHDA")
+        last = datetime(2030, 1, 1, 20, 0, tzinfo=UTC)
+        store.known_at = {f: last for f in t["fixtures"]}
+        summary, sent, _ = run(store, last + timedelta(hours=3) - timedelta(seconds=1))
+        self.assertEqual((summary["sent"], summary["not_due"], sent), (0, 1, []))
+        summary, sent, _ = run(store, last + timedelta(hours=3))
+        self.assertEqual((summary["sent"], len(sent)), (1, 1))
+
+    def test_the_wait_is_counted_from_the_last_result_not_the_first(self) -> None:
+        t = make_ticket(1)
+        store = FakeReviewStore([t])
+        store.settle(t, "HHDA")
+        early, late = datetime(2030, 1, 1, 15, 0, tzinfo=UTC), datetime(2030, 1, 2, 9, 0, tzinfo=UTC)
+        store.known_at = {t["fixtures"][0]: early, t["fixtures"][1]: early, t["fixtures"][2]: early, t["fixtures"][3]: late}
+        self.assertEqual(run(store, late + timedelta(hours=2))[0]["sent"], 0)
+        self.assertEqual(run(store, late + timedelta(hours=3))[0]["sent"], 1)
+
+    def test_a_correction_that_lands_during_the_wait_restarts_it(self) -> None:
+        t = make_ticket(1)
+        store = FakeReviewStore([t])
+        store.settle(t, "HHDA")
+        first = datetime(2030, 1, 1, 15, 0, tzinfo=UTC)
+        store.known_at = {f: first for f in t["fixtures"]}
+        self.assertEqual(run(store, first + timedelta(hours=2))[0]["sent"], 0)
+        store.known_at[t["fixtures"][0]] = first + timedelta(hours=2, minutes=30)  # a corrected result is read
+        self.assertEqual(run(store, first + timedelta(hours=3))[0]["sent"], 0)
+        self.assertEqual(run(store, first + timedelta(hours=5, minutes=30))[0]["sent"], 1)
+
+    def test_an_unsettled_ticket_does_not_wait_the_settle_hours_it_follows_the_36_hour_rule(self) -> None:
+        t = make_ticket(1)
+        store = FakeReviewStore([t])
+        store.settle(t, "HH", upto=2)
+        store.known_at = {f: AFTER_DUE for f in t["fixtures"]}  # results only just read; the ticket is past its due time
+        self.assertEqual(run(store, AFTER_DUE)[0]["sent"], 1)
+
+    def test_the_settle_wait_is_three_hours_and_a_missing_time_means_due_at_once(self) -> None:
+        self.assertEqual(rv.SETTLE_WAIT, timedelta(hours=3))
+        last = datetime(2030, 1, 1, 20, 0, tzinfo=UTC)
+        self.assertTrue(rv.is_due(all_settled=True, due_at=None, now=last + rv.SETTLE_WAIT, settled_at=last))
+        self.assertFalse(rv.is_due(all_settled=True, due_at=None, now=last + rv.SETTLE_WAIT - timedelta(seconds=1), settled_at=last))
+        self.assertFalse(rv.is_due(all_settled=True, due_at=DUE, now=last, settled_at=last))  # past nothing: the wait still applies
+        self.assertTrue(rv.is_due(all_settled=True, due_at=None, now=last))  # no known time: due at once
 
     def test_an_unsettled_ticket_waits_until_36_hours_after_its_last_kickoff(self) -> None:
         t = make_ticket(1)

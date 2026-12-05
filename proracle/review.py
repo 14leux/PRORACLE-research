@@ -18,12 +18,13 @@ import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from proracle.ticket import REVIEW_WAIT, devig, utc_and_eat
 
 MAX_REVIEWS_PER_RUN = 3
+SETTLE_WAIT = timedelta(hours=3)  # a fully settled ticket is reviewed this long after its last result, not at once
 MESSAGE_LIMIT = 3800  # Telegram refuses more than 4096 characters; a report is split at line breaks below this
 OUTCOME_LABEL = {"HOME_WIN": "home", "DRAW": "draw", "AWAY_WIN": "away"}
 _OUTCOME_INDEX = {"HOME_WIN": 0, "DRAW": 1, "AWAY_WIN": 2}
@@ -129,9 +130,16 @@ def due_time(header: Mapping[str, Any], fixtures: Sequence[Fixture], picks_kicko
     return max(kickoffs) + REVIEW_WAIT if kickoffs else None
 
 
-def is_due(*, all_settled: bool, due_at: datetime | None, now: datetime) -> bool:
-    """Fully settled, or past the due time. A ticket with no known due time waits for its results."""
-    return all_settled or (due_at is not None and now >= due_at)
+def is_due(*, all_settled: bool, due_at: datetime | None, now: datetime, settled_at: datetime | None = None) -> bool:
+    """Fully settled and the settle wait has passed, or past the due time.
+
+    `settled_at` is when the last result became known. A fully settled ticket is held for SETTLE_WAIT after it so a
+    quick correction can land; without a known time (older callers) it is due at once. A ticket that is not fully
+    settled falls back to the due time (36 hours after its last kickoff); with no known due time it waits for results.
+    """
+    if all_settled:
+        return settled_at is None or now >= settled_at + SETTLE_WAIT
+    return due_at is not None and now >= due_at
 
 
 MIN_ARM_PICKS_TO_RANK = 8  # settled picks an arm needs on a ticket before a hit rate is compared or ranked
@@ -460,10 +468,13 @@ def run_review(
         if not fixtures or len(fixtures) != int(header["fixture_count"]) or not picks_complete(fixtures, picks):
             summary["incomplete"] += 1  # an append that did not finish; it is never scored
             continue
-        outcomes = store.current_outcomes([f.fixture_id for f in fixtures])
+        results = store.current_results([f.fixture_id for f in fixtures])
+        outcomes = {fixture_id: outcome for fixture_id, (outcome, _at) in results.items()}
+        all_settled = all(f.fixture_id in outcomes for f in fixtures)
+        settled_at = max(at for _outcome, at in results.values()) if all_settled else None
         kickoffs = [t for t in (_parse_time(p.get("kickoff_at")) for p in inputs["picks"]) if t is not None]
         due_at = due_time(header, fixtures, kickoffs)
-        if not is_due(all_settled=all(f.fixture_id in outcomes for f in fixtures), due_at=due_at, now=now):
+        if not is_due(all_settled=all_settled, due_at=due_at, now=now, settled_at=settled_at):
             summary["not_due"] += 1
             continue
         ids = [f.fixture_id for f in fixtures]

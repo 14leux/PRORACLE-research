@@ -47,11 +47,14 @@ class WorkflowRulesTest(unittest.TestCase):
                 self.assertRegex(text, r"(?m)^    environment: production$", path.name)
                 triggers = text.split("\njobs:")[0].split("\non:")[1]
                 self.assertNotIn("pull_request", triggers, path.name)
-                if path.name in ("ticket_intake.yml", "ticket_review.yml"):
+                if path.name == "ticket_intake.yml":
                     # started only by the Edge Function's dispatch, never by a push or a schedule
                     self.assertRegex(triggers, r"(?m)^  workflow_dispatch:$")
                     self.assertNotIn("push", triggers)
                     self.assertNotIn("schedule", triggers)
+                if path.name == "ticket_review.yml":
+                    self.assertRegex(triggers, r"(?m)^  workflow_dispatch:$")
+                    self.assertNotIn("push", triggers)
             else:
                 self.assertNotIn("secrets.", text, f"{path.name} reads secrets")
 
@@ -62,20 +65,22 @@ class WorkflowRulesTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r"github\.event\.inputs\.intake_id", text)), 1)
         self.assertNotRegex(text.lower(), r"service_role")
 
-    def test_the_review_workflow_has_no_schedule_starts_by_hand_and_defaults_to_a_dry_run(self) -> None:
+    def test_the_review_workflow_runs_every_30_minutes_a_scheduled_run_is_real_and_a_hand_run_defaults_to_a_dry_run(self) -> None:
         text = code(ROOT / ".github" / "workflows" / "ticket_review.yml")
         triggers = text.split("\njobs:")[0].split("\non:")[1]
         self.assertRegex(triggers, r"(?m)^  workflow_dispatch:$")
-        for forbidden in ("schedule", "cron", "push", "pull_request", "workflow_run", "repository_dispatch"):
+        for forbidden in ("push", "pull_request", "workflow_run", "repository_dispatch"):
             self.assertNotIn(forbidden, triggers, forbidden)
+        # exactly one schedule, every 30 minutes (two runs an hour), never faster
+        self.assertEqual(re.findall(r'cron: "([^"]+)"', triggers), ["11,41 * * * *"])
         self.assertRegex(triggers, r"(?s)dry_run:.*?default: true")
-        # a dry run is the default, and only an input of exactly "false" sends
+        # a scheduled run has no dry_run input, so it must be made real explicitly; a hand run is real only for exactly "false"
+        self.assertIn("DRY_RUN: ${{ github.event_name == 'schedule' && 'false' || github.event.inputs.dry_run }}", text)
         self.assertIn('if [ "$DRY_RUN" != "false" ]; then set -- "$@" --dry-run; fi', text)
-        self.assertEqual(len(re.findall(r"\bcrons?\b", text)), 0)
 
     def test_the_review_workflow_takes_its_inputs_only_through_env_and_never_prints_report_text(self) -> None:
         text = code(ROOT / ".github" / "workflows" / "ticket_review.yml")
-        self.assertIn("DRY_RUN: ${{ github.event.inputs.dry_run }}", text)
+        self.assertIn("DRY_RUN: ${{ github.event_name == 'schedule' && 'false' || github.event.inputs.dry_run }}", text)
         self.assertIn("FROZEN_AFTER_INPUT: ${{ github.event.inputs.frozen_after }}", text)
         self.assertEqual(len(re.findall(r"github\.event\.inputs\.dry_run", text)), 1)
         self.assertEqual(len(re.findall(r"github\.event\.inputs\.frozen_after", text)), 1)

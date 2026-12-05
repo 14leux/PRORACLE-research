@@ -688,6 +688,10 @@ class SupabaseRESTStore:
 
     def current_outcomes(self, fixture_ids: Sequence[str]) -> dict[str, str]:
         """The current FINAL outcome of each given fixture that has one (corrections resolved)."""
+        return {fixture_id: outcome for fixture_id, (outcome, _at) in self.current_results(fixture_ids).items()}
+
+    def current_results(self, fixture_ids: Sequence[str]) -> dict[str, tuple[str, datetime]]:
+        """Each given fixture's current FINAL outcome and the time that result became known here."""
         versions: list[ResultVersion] = []
         for chunk in self._chunks(fixture_ids):
             rows = self._fetch_all(
@@ -706,7 +710,7 @@ class SupabaseRESTStore:
             current, _non_final = current_training_results(versions)
         except ValueError:
             raise SupabaseStoreError() from None
-        return {item.fixture_id: item.actual_outcome for item in current}
+        return {item.fixture_id: (item.actual_outcome, item.available_at) for item in current}
 
     def stored_scores(self, fixture_ids: Sequence[str]) -> dict[str, tuple[int, int]]:
         """Regulation-time scores captured for the given fixtures (some may have none)."""
