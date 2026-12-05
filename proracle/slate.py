@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from proracle import luck
 from proracle.rating import RATING_MODEL_NAME
 from proracle.ticket import Candidate, devig, pick_outcome
 
@@ -117,6 +118,42 @@ def score_slates(
     )
 
 
+def luck_rows(
+    fixtures: Sequence[SlateFixture], candidates: Mapping[str, Candidate], outcomes: Mapping[str, str]
+) -> tuple[list[luck.Row], list[luck.Row]]:
+    """Settled rows for the luck check: the model pick, and the market favourite where all three prices were printed.
+
+    Each row's probability is the one the picker itself gave its pick, so the band asks whether the picker's own
+    claim fits what happened."""
+    model: list[luck.Row] = []
+    market: list[luck.Row] = []
+    for fixture in fixtures:
+        cand = candidates.get(fixture.fixture_id)
+        actual = outcomes.get(fixture.fixture_id)
+        if cand is None or actual is None:
+            continue
+        probs = (cand.home, cand.draw, cand.away)
+        pick = pick_outcome(*probs)
+        model.append(luck.Row(fixture.fixture_id, pick, pick, actual, probs[_OUTCOMES.index(pick)]))
+        if fixture.odds is not None:
+            implied = devig(fixture.odds)
+            favourite = _market_pick(implied)
+            market.append(luck.Row(fixture.fixture_id, favourite, pick, actual, implied[_OUTCOMES.index(favourite)]))
+    return model, market
+
+
+def check_stored_slates(store: Any) -> tuple[SlateScore, list[str]]:
+    """The slate score and the luck check, from one read of the matched rows, predictions and results."""
+    fixtures = distinct_fixtures(store.slate_reads())
+    ids = [f.fixture_id for f in fixtures]
+    if not ids:
+        return score_slates([], {}, {}), luck.slate_lines([], [])
+    candidates = store.earliest_predictions_any_status(ids, RATING_MODEL_NAME)
+    outcomes = store.current_outcomes(ids)
+    model, market = luck_rows(fixtures, candidates, outcomes)
+    return score_slates(fixtures, candidates, outcomes), luck.slate_lines(model, market)
+
+
 def score_stored_slates(store: Any) -> SlateScore:
     """Score every stored slate now: read the matched rows, the pre-kickoff predictions and the results."""
     fixtures = distinct_fixtures(store.slate_reads())
@@ -166,7 +203,9 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
         store = SupabaseRESTStore(
             url, key, schema=env.get("PRORACLE_DB_SCHEMA", "proracle"), api_key=env.get("SUPABASE_API_KEY") or None
         )
-        print(format_score(score_stored_slates(store), datetime.now(timezone.utc)))
+        score, luck_text = check_stored_slates(store)
+        print(format_score(score, datetime.now(timezone.utc)))
+        print("\n".join(luck_text))
     except SupabaseStoreError as error:
         print(f"PRORACLE slate scoring stopped: {error.error_code}", file=sys.stderr)
         return 3

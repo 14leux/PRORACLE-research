@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from proracle import luck
 from proracle.ticket import REVIEW_WAIT, devig, utc_and_eat
 
 MAX_REVIEWS_PER_RUN = 3
@@ -325,6 +326,7 @@ def build_review(
     now: datetime,
     others: Sequence[TicketRecord] | None = None,
     kind: str = "SCREENSHOT",
+    luck_text: Sequence[str] | None = None,
 ) -> Review:
     """The report for one ticket from what is stored now. Pure: the same inputs give the same text.
 
@@ -363,6 +365,9 @@ def build_review(
     if top:
         lines.append("")
         lines += top
+    if luck_text:
+        lines.append("")
+        lines += luck_text
 
     by_fixture: dict[str, dict[str, Pick]] = {}
     for p in picks:
@@ -454,6 +459,7 @@ def run_review(
         raise ReviewError("a real run needs a way to send")
     reviewed = store.reviewed_ticket_ids()
     records: list[TicketRecord] | None = None  # read once, only when a review is actually built
+    pooled_rows: dict[str, list[luck.Row]] | None = None
     records_failed = False
     for header in store.reviewable_tickets(frozen_after):
         ticket_id = str(header["id"])
@@ -488,9 +494,14 @@ def run_review(
         prediction_ids = [p.prediction_id for p in picks if p.arm == "A" and p.prediction_id]
         if records is None and not records_failed:
             try:
-                records = records_from(store.comparison_inputs())
+                comparison = store.comparison_inputs()
+                records = records_from(comparison)
+                pooled_rows = luck.build_rows(comparison["picks"], comparison["outcomes"], comparison["probabilities"])
             except Exception:  # noqa: BLE001 - a review is stored once, so a failed comparison must not block it
                 records_failed = True
+        model_probs = store.prediction_probabilities(prediction_ids) if prediction_ids else {}
+        this_rows = luck.build_rows(inputs["picks"], outcomes, model_probs)
+        luck_text = luck.luck_lines(this_rows, pooled_rows) if this_rows else None
         review = build_review(
             ticket_id=ticket_id,
             frozen_at=_parse_time(header.get("frozen_at")),
@@ -499,10 +510,11 @@ def run_review(
             outcomes=outcomes,
             scores=store.stored_scores([i for i in ids if i in outcomes]),
             odds=odds,
-            model_probs=store.prediction_probabilities(prediction_ids) if prediction_ids else {},
+            model_probs=model_probs,
             now=now,
             others=records,
             kind=str(header.get("ticket_kind") or "SCREENSHOT"),
+            luck_text=luck_text,
         )
         summary["reviewed"] += 1
         if dry_run:

@@ -26,6 +26,17 @@ ACTIVATION = datetime(2030, 1, 1, 0, 0, tzinfo=UTC)
 OUT = {"H": "HOME_WIN", "D": "DRAW", "A": "AWAY_WIN"}
 
 
+_SHUFFLES_BEFORE = rv.luck.SHUFFLES
+
+
+def setUpModule() -> None:
+    rv.luck.SHUFFLES = 300  # the review tests check structure; the luck tests pin the numbers with their own counts
+
+
+def tearDownModule() -> None:
+    rv.luck.SHUFFLES = _SHUFFLES_BEFORE
+
+
 def tid(i: int) -> str:
     return f"{i:08d}-0000-4000-8000-000000000000"
 
@@ -112,6 +123,7 @@ class FakeReviewStore:
             "tickets": [dict(t["header"], ticket_kind=t.get("kind", "SCREENSHOT")) for t in self.tickets.values()],
             "picks": [dict(p, ticket_id=t["header"]["id"]) for t in self.tickets.values() for p in t["inputs"]["picks"]],
             "outcomes": dict(self.outcomes),
+            "probabilities": {p["source_prediction_id"]: (0.5, 0.3, 0.2) for tk in self.tickets.values() for p in tk["inputs"]["picks"] if p.get("source_prediction_id")},
         }
 
     def append_review(self, ticket_id, completeness, picks_total, picks_settled, summary):
@@ -566,6 +578,40 @@ class ComparisonTests(unittest.TestCase):
             self.assertNotIn(word, text)
         self.assertIn("not as proof of why", text)
 
+    def test_the_review_carries_the_luck_check_for_this_ticket_and_for_every_ticket_together(self) -> None:
+        text = self.text()
+        self.assertIn("Luck check (is this better than chance?):", text)
+        self.assertIn("- Model pick (A): 8 of 8.", text)
+        self.assertIn("Its own probabilities expect", text)
+        self.assertIn("Shuffling the results gives", text)
+        self.assertIn("Too early to tell (needs 30 settled picks).", text)  # 8 settled picks is below the minimum
+        self.assertIn("All tickets together (each fixture once per arm, up to 24 fixtures):", text)
+        self.assertIn("checks above; about 1 in 20 look good or bad by luck alone.", text)
+
+    def test_this_tickets_own_line_uses_the_stored_model_probabilities(self) -> None:
+        text = self.text()
+        own = text.split("Luck check (is this better than chance?):")[1].split("All tickets together")[0]
+        # arm A picks home, home, draw, away twice over: 4 x 0.5 + 2 x 0.3 + 2 x 0.2 = 3.0 expected hits
+        self.assertIn("Its own probabilities expect 3.0", own)
+
+    def test_the_luck_check_sits_between_the_best_tickets_and_the_market_line(self) -> None:
+        text = self.text()
+        self.assertLess(text.index("Highest hit rates"), text.index("Luck check"))
+        self.assertLess(text.index("Luck check"), text.index("Model against market"))
+
+    def test_when_the_other_tickets_cannot_be_read_this_ticket_is_still_checked(self) -> None:
+        self.store.fail_comparison = True
+        _, sent, _ = run(self.store)
+        text = "\n".join(sent)
+        self.assertIn("- Model pick (A): 8 of 8.", text.split("Luck check")[1])
+        self.assertIn("All tickets together: not available this time.", text)
+
+    def test_the_paired_check_appears_for_arms_that_differ_from_the_model_pick(self) -> None:
+        text = self.text()
+        self.assertIn("Against the model pick, only where the pick differs:", text)
+        self.assertIn("Draw-forced (C) differs from the model pick on", text)
+        self.assertIn("Rule 3 (B3) differs from the model pick on", text)
+
     def test_arm_names_are_plain_and_a_rule_arm_names_its_rule(self) -> None:
         self.assertEqual((rv.arm_name("A"), rv.arm_name("C"), rv.arm_name("B3")), ("Model pick (A)", "Draw-forced (C)", "Rule 3 (B3)"))
 
@@ -884,20 +930,22 @@ class AdapterTests(unittest.TestCase):
 
     def test_the_comparison_read_uses_only_tables_the_runtime_role_may_read_and_changes_nothing(self) -> None:
         ticket = {"id": tid(1), "ticket_kind": "SCREENSHOT", "frozen_at": "2030-01-01T09:00:00Z", "fixture_count": 1}
-        pick = {"ticket_id": tid(1), "fixture_id": "f1", "arm": "A", "arm_version": "rating-v1", "pick": "HOME_WIN"}
+        pick = {"ticket_id": tid(1), "fixture_id": "f1", "arm": "A", "arm_version": "rating-v1", "pick": "HOME_WIN", "source_prediction_id": "p1"}
+        prediction = {"id": "p1", "home_win_probability": 0.5, "draw_probability": 0.3, "away_win_probability": 0.2}
         result = {
             "id": "r1", "fixture_id": "f1", "supersedes_result_id": None, "status": "FINAL", "actual_outcome": "HOME_WIN",
             "observed_at": "2030-01-01T15:00:00Z", "source_retrieved_at": "2030-01-01T15:00:00Z",
             "fixture": {"kickoff_at": "2030-01-01T12:00:00Z"},
         }
-        rec = Recorder(Page([ticket]), Page([pick]), Page([result]))
+        rec = Recorder(Page([ticket]), Page([pick]), Page([result]), Page([prediction]))
         with patch("proracle.supabase_adapter.urlopen", rec):
             got = store().comparison_inputs()
         self.assertEqual(got["tickets"], [ticket])
         self.assertEqual(got["picks"], [pick])
         self.assertEqual(got["outcomes"], {"f1": "HOME_WIN"})
+        self.assertEqual(got["probabilities"], {"p1": (0.5, 0.3, 0.2)})
         tables = [r.full_url.split("/rest/v1/")[1].split("?")[0] for r in rec.requests]
-        self.assertEqual(tables, ["tickets", "ticket_arm_picks", "results"])
+        self.assertEqual(tables, ["tickets", "ticket_arm_picks", "results", "predictions"])
         self.assertTrue(all(r.method == "GET" for r in rec.requests))
         self.assertEqual([r.method for r in rec.requests].count("POST"), 0)
 

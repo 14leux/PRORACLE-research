@@ -675,16 +675,18 @@ class SupabaseRESTStore:
         return {"fixtures": fixtures, "picks": picks}
 
     def comparison_inputs(self) -> Mapping[str, Any]:
-        """Every stored ticket, every arm pick, and the current outcome of each picked fixture (for the review's comparison)."""
+        """Every stored ticket, every arm pick, the current outcome of each picked fixture and the model probabilities of the stored predictions (for the review's comparison and luck check)."""
         tickets = self._fetch_all(
             "tickets", (("select", "id,ticket_kind,frozen_at,fixture_count"), ("order", "id.asc"))
         )
         picks = self._fetch_all(
             "ticket_arm_picks",
-            (("select", "ticket_id,fixture_id,arm,arm_version,pick"), ("order", "id.asc")),
+            (("select", "ticket_id,fixture_id,arm,arm_version,pick,source_prediction_id"), ("order", "id.asc")),
         )
         outcomes = self.current_outcomes([str(p["fixture_id"]) for p in picks])
-        return {"tickets": tickets, "picks": picks, "outcomes": outcomes}
+        prediction_ids = [str(p["source_prediction_id"]) for p in picks if p.get("source_prediction_id")]
+        probabilities = self.prediction_probabilities(prediction_ids) if prediction_ids else {}
+        return {"tickets": tickets, "picks": picks, "outcomes": outcomes, "probabilities": probabilities}
 
     def current_outcomes(self, fixture_ids: Sequence[str]) -> dict[str, str]:
         """The current FINAL outcome of each given fixture that has one (corrections resolved)."""
