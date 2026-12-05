@@ -312,12 +312,62 @@ class OnceTests(unittest.TestCase):
         summary, sent, _ = run(store)
         self.assertEqual((summary["considered"], sent), (0, []))
 
-    def test_when_the_review_cannot_be_recorded_the_run_stops_at_once_with_no_further_send(self) -> None:
+    def test_when_the_review_cannot_be_recorded_nothing_is_sent_and_the_run_stops(self) -> None:
         store = FakeReviewStore([make_ticket(1), make_ticket(2, frozen=FROZEN + timedelta(hours=1))], fail_append=True)
         sent: list[str] = []
         with self.assertRaises(rv.ReviewError):
             rv.run_review(store, now=AFTER_DUE, frozen_after=ACTIVATION, send=sent.append, dry_run=False)
-        self.assertEqual(len(sent), 1)  # the first review went out, then the run stopped before the second
+        self.assertEqual(sent, [])  # the claim failed, so no message went out and a retry cannot spam
+
+    def _run_with_send(self, store, send, attempts=3):
+        waits: list[float] = []
+        try:
+            summary = rv.run_review(
+                store, now=AFTER_DUE, frozen_after=ACTIVATION, send=send, dry_run=False, send_attempts=attempts, sleep=waits.append
+            )
+        except rv.ReviewError as error:
+            return None, waits, str(error)
+        return summary, waits, ""
+
+    def test_a_send_that_keeps_failing_stops_the_run_and_is_never_repeated_by_a_later_run(self) -> None:
+        store = FakeReviewStore([make_ticket(1), make_ticket(2, frozen=FROZEN + timedelta(hours=1))])
+        calls: list[str] = []
+
+        def broken(text: str) -> None:
+            calls.append(text)
+            raise RuntimeError("telegram down")
+
+        summary, waits, message = self._run_with_send(store, broken)
+        self.assertIsNone(summary)
+        self.assertIn("will not be retried", message)
+        self.assertEqual(len(calls), 3)  # three tries on the first ticket, and the second ticket was not touched
+        self.assertEqual(len(store.appended), 1)
+        self.assertEqual(waits, [rv.SEND_RETRY_WAIT, rv.SEND_RETRY_WAIT * 2])
+        # the next scheduled run: the first ticket is claimed, so only the second goes out
+        later: list[str] = []
+        second, _, _ = self._run_with_send(store, later.append)
+        self.assertEqual(second["sent"], 1)
+        self.assertEqual(len(later), 1)
+
+    def test_a_send_that_fails_once_is_retried_and_the_review_goes_out_once(self) -> None:
+        store = FakeReviewStore([make_ticket(1)])
+        calls: list[str] = []
+
+        def flaky(text: str) -> None:
+            calls.append(text)
+            if len(calls) == 1:
+                raise RuntimeError("blip")
+
+        summary, waits, _ = self._run_with_send(store, flaky)
+        self.assertEqual((summary["sent"], len(store.appended), len(waits)), (1, 1, 1))
+        self.assertEqual(len(calls), 2)
+
+    def test_the_review_is_recorded_before_the_first_message_is_sent(self) -> None:
+        store = FakeReviewStore([make_ticket(1)])
+        seen: list[int] = []
+        self._run_with_send(store, lambda text: seen.append(len(store.appended)))
+        self.assertEqual(seen, [1] * len(seen))
+        self.assertTrue(seen)
 
 
 class CapAndActivationTests(unittest.TestCase):

@@ -6,9 +6,11 @@ their last kickoff, sends one Telegram report per ticket (at most three per run)
 the same one is never sent twice. A report never gives stakes, profit or betting advice, and states the time
 its results were read, because results can be corrected later.
 
-The Telegram send comes first and the stored review second. The database allows one review per ticket, so a
-rerun that finds the row sends nothing. If the row cannot be stored after a send, the run stops at once
-(no further sends) so the failure is loud rather than a repeated message.
+The review is recorded first and sent second (IMP-066). The database allows one review per ticket, so the row
+is the claim: a rerun that finds it sends nothing. If the row cannot be stored, nothing is sent and the run
+stops. If the send still fails after a few tries, the run stops too; the row stays, so the message is never
+repeated on the 30-minute schedule. The cost is one lost message, which needs the row deleted by hand to
+resend (docs/TICKETS.md).
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -25,6 +28,8 @@ from proracle import luck
 from proracle.ticket import REVIEW_WAIT, devig, utc_and_eat
 
 MAX_REVIEWS_PER_RUN = 3
+SEND_ATTEMPTS = 3  # tries per message part before the run stops
+SEND_RETRY_WAIT = 5.0  # seconds; waits 5 then 10 between tries
 SETTLE_WAIT = timedelta(hours=3)  # a fully settled ticket is reviewed this long after its last result, not at once
 MESSAGE_LIMIT = 3800  # Telegram refuses more than 4096 characters; a report is split at line breaks below this
 OUTCOME_LABEL = {"HOME_WIN": "home", "DRAW": "draw", "AWAY_WIN": "away"}
@@ -444,6 +449,8 @@ def run_review(
     dry_run: bool,
     show: Callable[[str], None] | None = None,
     max_reviews: int = MAX_REVIEWS_PER_RUN,
+    send_attempts: int = SEND_ATTEMPTS,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, int]:
     """Review what is due. Counts only; nothing here prints a name. `send` is None only in a dry run."""
     now = now.astimezone(timezone.utc)
@@ -522,15 +529,31 @@ def run_review(
                 show(review.text)
             continue
         assert send is not None
-        for part in split_for_telegram(review.text):
-            send(part)
-        summary["sent"] += 1
         try:
             store.append_review(ticket_id, review.completeness, review.picks_total, review.picks_settled, review.summary)
         except Exception:
-            # Sent but not recorded: stop now so a rerun cannot repeat more than this one review.
-            raise ReviewError("a review was sent but could not be recorded; stopping") from None
+            # Not claimed, so nothing is sent: a retry on the next run cannot send twice.
+            raise ReviewError("a review could not be recorded, so it was not sent; stopping") from None
+        try:
+            for part in split_for_telegram(review.text):
+                _send_with_retries(send, part, attempts=send_attempts, sleep=sleep)
+        except Exception:
+            # Claimed but not delivered: stop loudly. The row stays so the schedule cannot repeat it.
+            raise ReviewError("a review was recorded but its send failed; it will not be retried (delete its row to resend)") from None
+        summary["sent"] += 1
     return summary
+
+
+def _send_with_retries(send: Callable[[str], None], text: str, *, attempts: int, sleep: Callable[[float], None]) -> None:
+    """Send one message part, trying again after a short wait; the last failure is raised."""
+    for attempt in range(attempts):
+        try:
+            send(text)
+            return
+        except Exception:  # noqa: BLE001 - any send failure is retried, then reported by the caller
+            if attempt == attempts - 1:
+                raise
+            sleep(SEND_RETRY_WAIT * (attempt + 1))
 
 
 def _parse_frozen_after(raw: str | None) -> datetime | None:
