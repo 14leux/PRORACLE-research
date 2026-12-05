@@ -674,6 +674,18 @@ class SupabaseRESTStore:
         fixtures = [dict(r, fixture=names.get(str(r["fixture_id"]), {})) for r in fixture_rows]
         return {"fixtures": fixtures, "picks": picks}
 
+    def comparison_inputs(self) -> Mapping[str, Any]:
+        """Every stored ticket, every arm pick, and the current outcome of each picked fixture (for the review's comparison)."""
+        tickets = self._fetch_all(
+            "tickets", (("select", "id,ticket_kind,frozen_at,fixture_count"), ("order", "id.asc"))
+        )
+        picks = self._fetch_all(
+            "ticket_arm_picks",
+            (("select", "ticket_id,fixture_id,arm,arm_version,pick"), ("order", "id.asc")),
+        )
+        outcomes = self.current_outcomes([str(p["fixture_id"]) for p in picks])
+        return {"tickets": tickets, "picks": picks, "outcomes": outcomes}
+
     def current_outcomes(self, fixture_ids: Sequence[str]) -> dict[str, str]:
         """The current FINAL outcome of each given fixture that has one (corrections resolved)."""
         versions: list[ResultVersion] = []

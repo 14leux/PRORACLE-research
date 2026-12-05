@@ -134,6 +134,176 @@ def is_due(*, all_settled: bool, due_at: datetime | None, now: datetime) -> bool
     return all_settled or (due_at is not None and now >= due_at)
 
 
+MIN_ARM_PICKS_TO_RANK = 8  # settled picks an arm needs on a ticket before a hit rate is compared or ranked
+TOP_TICKETS_SHOWN = 3
+
+
+@dataclass(frozen=True)
+class TicketRecord:
+    """What one ticket's settled picks say: per arm hits, per arm and pick hits, and the results' mix."""
+
+    ticket_id: str
+    kind: str
+    frozen_at: datetime | None
+    fixtures: int
+    arms: Mapping[str, tuple[int, int]]  # arm label -> (correct, settled)
+    by_pick: Mapping[str, Mapping[str, tuple[int, int]]]  # arm label -> picked outcome -> (correct, settled)
+    results: Mapping[str, int]  # outcome -> fixtures with that result
+
+
+def arm_name(label: str) -> str:
+    if label == "A":
+        return "Model pick (A)"
+    if label == "C":
+        return "Draw-forced (C)"
+    return f"Rule {label[1:]} ({label})" if label[1:].isdigit() else label
+
+
+def make_record(
+    ticket_id: str,
+    kind: str,
+    frozen_at: datetime | None,
+    fixtures: int,
+    picks: Sequence[tuple[str, str, str]],  # (fixture_id, arm label, picked outcome)
+    outcomes: Mapping[str, str],
+) -> TicketRecord:
+    arms: dict[str, list[int]] = {}
+    by_pick: dict[str, dict[str, list[int]]] = {}
+    seen: set[str] = set()
+    for fixture_id, arm, pick in picks:
+        if fixture_id not in outcomes:
+            continue
+        seen.add(fixture_id)
+        right = int(pick == outcomes[fixture_id])
+        cell = arms.setdefault(arm, [0, 0])
+        cell[0] += right
+        cell[1] += 1
+        cell = by_pick.setdefault(arm, {}).setdefault(pick, [0, 0])
+        cell[0] += right
+        cell[1] += 1
+    results: dict[str, int] = {}
+    for fixture_id in seen:
+        results[outcomes[fixture_id]] = results.get(outcomes[fixture_id], 0) + 1
+    return TicketRecord(
+        ticket_id, kind, frozen_at, fixtures,
+        {arm: (c[0], c[1]) for arm, c in arms.items()},
+        {arm: {pick: (c[0], c[1]) for pick, c in picks_.items()} for arm, picks_ in by_pick.items()},
+        results,
+    )
+
+
+def records_from(inputs: Mapping[str, Any]) -> list[TicketRecord]:
+    """One record per stored ticket from the store's comparison read (tickets, their picks, current outcomes)."""
+    picks_by_ticket: dict[str, list[tuple[str, str, str]]] = {}
+    for row in inputs["picks"]:
+        label = _arm_label(str(row["arm"]), str(row.get("arm_version") or ""))
+        picks_by_ticket.setdefault(str(row["ticket_id"]), []).append((str(row["fixture_id"]), label, str(row["pick"])))
+    outcomes: Mapping[str, str] = inputs["outcomes"]
+    return [
+        make_record(
+            str(t["id"]), str(t.get("ticket_kind") or "TICKET"), _parse_time(t.get("frozen_at")),
+            int(t.get("fixture_count") or 0), picks_by_ticket.get(str(t["id"]), []), outcomes,
+        )
+        for t in inputs["tickets"]
+    ]
+
+
+def _pct(correct: int, settled: int) -> str:
+    return f"{correct / settled * 100:.0f}%" if settled else "n/a"
+
+
+def _ticket_label(record: TicketRecord) -> str:
+    when = record.frozen_at.strftime("%d %b") if record.frozen_at else "undated"
+    return f"{record.kind.lower()} {when}, {record.fixtures} fixtures"
+
+
+def _why_line(record: TicketRecord, arm: str, others: Sequence[TicketRecord]) -> str:
+    """Plain description of what the arm's rate leaned on: the results' mix and the arm's hits by pick."""
+    total = sum(record.results.values())
+    mix = ", ".join(f"{record.results.get(k, 0)} {OUTCOME_LABEL[k]}" for k in ("HOME_WIN", "DRAW", "AWAY_WIN"))
+    picked = record.by_pick.get(arm, {})
+    leaned = ", ".join(
+        f"{picked[k][0]}/{picked[k][1]} on {OUTCOME_LABEL[k]} picks"
+        for k in ("HOME_WIN", "DRAW", "AWAY_WIN")
+        if k in picked
+    )
+    other_total = sum(sum(o.results.values()) for o in others)
+    usual = ""
+    if other_total:
+        home_here = record.results.get("HOME_WIN", 0) / total * 100 if total else 0
+        home_other = sum(o.results.get("HOME_WIN", 0) for o in others) / other_total * 100
+        draw_here = record.results.get("DRAW", 0) / total * 100 if total else 0
+        draw_other = sum(o.results.get("DRAW", 0) for o in others) / other_total * 100
+        usual = f" Home wins were {home_here:.0f}% of results here against {home_other:.0f}% on the others, draws {draw_here:.0f}% against {draw_other:.0f}%."
+    return f"Why: results were {mix}; {arm_name(arm).split(' (')[0]} got {leaned}.{usual}"
+
+
+def comparison_lines(
+    this: TicketRecord, others: Sequence[TicketRecord] | None, arms: Sequence[str]
+) -> list[str]:
+    """How this ticket's hit rates sit against every other ticket's, and which tickets did best."""
+    if others is None:
+        return ["Comparison with other tickets: not available this time."]
+    comparable = [o for o in others if o.ticket_id != this.ticket_id and any(n for _, n in o.arms.values())]
+    if not comparable:
+        return ["Comparison with other tickets: no other ticket has settled picks yet."]
+    lines = [f"Against the {len(comparable)} other ticket(s) (correct picks out of settled picks):"]
+    for arm in arms:
+        correct, settled = this.arms.get(arm, (0, 0))
+        pool = [o for o in comparable if o.arms.get(arm, (0, 0))[1] >= MIN_ARM_PICKS_TO_RANK]
+        if settled < MIN_ARM_PICKS_TO_RANK:
+            lines.append(f"- {arm_name(arm)}: too few settled picks on this ticket to compare.")
+            continue
+        if not pool:
+            lines.append(f"- {arm_name(arm)}: no other ticket has {MIN_ARM_PICKS_TO_RANK} or more settled picks for this arm yet.")
+            continue
+        others_correct = sum(o.arms[arm][0] for o in pool)
+        others_settled = sum(o.arms[arm][1] for o in pool)
+        here_rate = correct / settled
+        higher = sum(o.arms[arm][0] / o.arms[arm][1] > here_rate for o in pool)
+        lines.append(
+            f"- {arm_name(arm)}: {_pct(correct, settled)} here, {_pct(others_correct, others_settled)} on the others "
+            f"({len(pool)} ticket(s)); this ticket is {higher + 1} of {len(pool) + 1}."
+        )
+    return lines
+
+
+def highest_lines(this: TicketRecord, others: Sequence[TicketRecord] | None, arms: Sequence[str]) -> list[str]:
+    """The tickets with the best hit rate for the model pick (with why), and the best for each other arm."""
+    if others is None:
+        return []
+    rest = [o for o in others if o.ticket_id != this.ticket_id and any(n for _, n in o.arms.values())]
+    if not rest:
+        return []  # a list of one is no comparison
+    everyone = [this, *rest]
+
+    def ranked(arm: str) -> list[TicketRecord]:
+        pool = [r for r in everyone if r.arms.get(arm, (0, 0))[1] >= MIN_ARM_PICKS_TO_RANK]
+        return sorted(
+            pool,
+            key=lambda r: (-r.arms[arm][0] / r.arms[arm][1], -r.arms[arm][1], -(r.frozen_at.timestamp() if r.frozen_at else 0), r.ticket_id),
+        )
+
+    lines: list[str] = []
+    top = ranked("A")
+    if top:
+        lines.append(f"Highest hit rates, {arm_name('A')}:")
+        for n, record in enumerate(top[:TOP_TICKETS_SHOWN], 1):
+            correct, settled = record.arms["A"]
+            tag = " (this ticket)" if record.ticket_id == this.ticket_id else ""
+            lines.append(f"{n}. {_ticket_label(record)}: {correct}/{settled} ({_pct(correct, settled)}){tag}")
+            lines.append("   " + _why_line(record, "A", [o for o in everyone if o.ticket_id != record.ticket_id]))
+    for arm in arms:
+        if arm == "A":
+            continue
+        best = ranked(arm)
+        if best:
+            correct, settled = best[0].arms[arm]
+            tag = " (this ticket)" if best[0].ticket_id == this.ticket_id else ""
+            lines.append(f"Best {arm_name(arm)}: {_ticket_label(best[0])}, {correct}/{settled} ({_pct(correct, settled)}){tag}.")
+    return lines
+
+
 def build_review(
     *,
     ticket_id: str,
@@ -145,8 +315,13 @@ def build_review(
     odds: Mapping[str, tuple[float, float, float]],
     model_probs: Mapping[str, tuple[float, float, float]],
     now: datetime,
+    others: Sequence[TicketRecord] | None = None,
+    kind: str = "SCREENSHOT",
 ) -> Review:
-    """The report for one ticket from what is stored now. Pure: the same inputs give the same text."""
+    """The report for one ticket from what is stored now. Pure: the same inputs give the same text.
+
+    `others` holds the other tickets' records for the comparison; None says the comparison is unavailable.
+    """
     settled_ids = [f.fixture_id for f in fixtures if f.fixture_id in outcomes]
     unsettled = [f for f in fixtures if f.fixture_id not in outcomes]
     picks_settled = [p for p in picks if p.fixture_id in outcomes]
@@ -156,52 +331,34 @@ def build_review(
     def hit(p: Pick) -> bool:
         return p.pick == outcomes[p.fixture_id]
 
-    head = f"Review of the ticket frozen {utc_and_eat(frozen_at)}: " if frozen_at else "Review of a ticket: "
+    head = f"Ticket review, frozen {utc_and_eat(frozen_at)}: " if frozen_at else "Ticket review: "
     head += (
-        f"{len(settled_ids)} of {len(fixtures)} fixture(s) settled"
+        f"{len(settled_ids)} of {len(fixtures)} fixtures settled"
         if unsettled
-        else f"all {len(fixtures)} fixture(s) settled"
+        else f"all {len(fixtures)} fixtures settled"
     )
-    lines = [head + ".", f"Results read {utc_and_eat(now)}. Results can still be corrected later."]
+    lines = [head + ".", f"Results read {utc_and_eat(now)}. Results can still be corrected later.", ""]
 
-    cells = []
+    this = make_record(ticket_id, kind, frozen_at, len(fixtures), [(p.fixture_id, p.arm, p.pick) for p in picks], outcomes)
+    lines.append("This ticket (correct picks out of settled picks):")
     for arm in arms:
-        mine = [p for p in picks_settled if p.arm == arm]
-        cells.append(f"{arm} {sum(hit(p) for p in mine)}/{len(mine)}")
-    lines.append("Hits per arm (settled picks): " + (" | ".join(cells) if cells else "none settled yet") + ".")
+        correct, settled = this.arms.get(arm, (0, 0))
+        lines.append(f"- {arm_name(arm)}: {correct}/{settled}" + (f" ({_pct(correct, settled)})" if settled else ""))
+    if not arms or not picks_settled:
+        lines.append("- nothing settled yet")
+    elif others is not None and "A" in this.arms:
+        lines.append(_why_line(this, "A", [o for o in others if o.ticket_id != this.ticket_id]))
 
-    special: dict[tuple[str, str], list[Pick]] = {}
-    for p in picks_settled:
-        if p.forced or p.adjustment == "FORCED_DRAW":
-            special.setdefault((p.arm, "forced draws"), []).append(p)
-        elif p.adjustment == "REVERSED":
-            special.setdefault((p.arm, "reversed picks"), []).append(p)
-    if special:
-        lines.append("Forced and reversed picks:")
-        for (arm, kind), group in sorted(special.items(), key=lambda kv: (_arm_order(kv[0][0]), kv[0][1])):
-            lines.append(f"- {arm} {kind}: {sum(hit(p) for p in group)} of {len(group)} hit")
-    else:
-        lines.append("Forced and reversed picks: none settled.")
+    lines.append("")
+    lines += comparison_lines(this, others, arms)
+    top = highest_lines(this, others, arms)
+    if top:
+        lines.append("")
+        lines += top
 
     by_fixture: dict[str, dict[str, Pick]] = {}
     for p in picks:
         by_fixture.setdefault(p.fixture_id, {})[p.arm] = p
-    if settled_ids:
-        lines.append("Per fixture (actual result, then each arm's pick):")
-    for f in fixtures:
-        if f.fixture_id not in outcomes:
-            continue
-        score = scores.get(f.fixture_id)
-        actual = OUTCOME_LABEL[outcomes[f.fixture_id]] + (f" {score[0]}-{score[1]}" if score else "")
-        arm_cells = []
-        for arm in arms:
-            p = by_fixture.get(f.fixture_id, {}).get(arm)
-            if p is None:
-                continue
-            tag = " forced" if p.forced or p.adjustment == "FORCED_DRAW" else " reversed" if p.adjustment == "REVERSED" else ""
-            arm_cells.append(f"{arm} {OUTCOME_LABEL[p.pick]} {'hit' if hit(p) else 'miss'}{tag}")
-        lines.append(f"- {f.home} v {f.away}: {actual} | " + " | ".join(arm_cells))
-
     compared = []
     for f in fixtures:
         if f.fixture_id not in outcomes or f.fixture_id not in odds:
@@ -212,6 +369,7 @@ def build_review(
             continue
         index = _OUTCOME_INDEX[outcomes[f.fixture_id]]
         compared.append((probs[index], devig(odds[f.fixture_id])[index]))
+    lines.append("")
     if compared:
         model_avg = sum(m for m, _ in compared) / len(compared)
         market_avg = sum(k for _, k in compared) / len(compared)
@@ -219,8 +377,7 @@ def build_review(
         lines.append(
             f"Model against market ({len(compared)} settled fixture(s) with all three prices printed): "
             f"the model gave the actual result {model_avg * 100:.0f}% on average, the de-vigged market "
-            f"{market_avg * 100:.0f}%; the model was higher on {higher} of {len(compared)}. "
-            "A small sample says little."
+            f"{market_avg * 100:.0f}%; the model was higher on {higher} of {len(compared)}."
         )
     else:
         lines.append("Model against market: no settled fixture had all three prices printed.")
@@ -231,6 +388,7 @@ def build_review(
             when = f" (kickoff {utc_and_eat(f.kickoff_at)})" if f.kickoff_at else ""
             lines.append(f"- {f.home} v {f.away}{when}")
         lines.append("This review is not repeated when they settle.")
+    lines.append("Small samples: read these as a description of what happened, not as proof of why.")
     lines.append("Calibration tracking only: this is not betting advice and says nothing about returns.")
 
     summary: dict[str, Any] = {
@@ -287,6 +445,8 @@ def run_review(
     if not dry_run and send is None:
         raise ReviewError("a real run needs a way to send")
     reviewed = store.reviewed_ticket_ids()
+    records: list[TicketRecord] | None = None  # read once, only when a review is actually built
+    records_failed = False
     for header in store.reviewable_tickets(frozen_after):
         ticket_id = str(header["id"])
         if ticket_id in reviewed:
@@ -315,6 +475,11 @@ def run_review(
                 if row.get("matched_fixture_id") and all(v is not None for v in values):
                     odds.setdefault(str(row["matched_fixture_id"]), (float(values[0]), float(values[1]), float(values[2])))
         prediction_ids = [p.prediction_id for p in picks if p.arm == "A" and p.prediction_id]
+        if records is None and not records_failed:
+            try:
+                records = records_from(store.comparison_inputs())
+            except Exception:  # noqa: BLE001 - a review is stored once, so a failed comparison must not block it
+                records_failed = True
         review = build_review(
             ticket_id=ticket_id,
             frozen_at=_parse_time(header.get("frozen_at")),
@@ -325,6 +490,8 @@ def run_review(
             odds=odds,
             model_probs=store.prediction_probabilities(prediction_ids) if prediction_ids else {},
             now=now,
+            others=records,
+            kind=str(header.get("ticket_kind") or "SCREENSHOT"),
         )
         summary["reviewed"] += 1
         if dry_run:

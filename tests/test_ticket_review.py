@@ -99,6 +99,16 @@ class FakeReviewStore:
             for k, f in enumerate(t["fixtures"])
         ]
 
+    def comparison_inputs(self):
+        self.comparison_reads = getattr(self, "comparison_reads", 0) + 1
+        if getattr(self, "fail_comparison", False):
+            raise RuntimeError("database down")
+        return {
+            "tickets": [dict(t["header"], ticket_kind=t.get("kind", "SCREENSHOT")) for t in self.tickets.values()],
+            "picks": [dict(p, ticket_id=t["header"]["id"]) for t in self.tickets.values() for p in t["inputs"]["picks"]],
+            "outcomes": dict(self.outcomes),
+        }
+
     def append_review(self, ticket_id, completeness, picks_total, picks_settled, summary):
         if self.fail_append:
             raise RuntimeError("database down")
@@ -306,18 +316,16 @@ class ReportTests(unittest.TestCase):
         _, sent, _ = run(store, now)
         return "\n".join(sent)
 
-    def test_a_complete_report_has_hits_per_arm_forced_and_reversed_picks_actuals_and_the_market_line(self) -> None:
+    def test_a_complete_report_leads_with_correct_picks_per_arm_and_ends_with_the_market_line(self) -> None:
         text = self.report("HHDA")  # A: 4 of 4; C draws the first (miss) so 3 of 4; B3 reverses the second to away (miss), 3 of 4
-        self.assertIn("all 4 fixture(s) settled", text)
-        self.assertIn("Hits per arm (settled picks): A 4/4 | B3 3/4 | C 3/4.", text)
-        self.assertIn("- C forced draws: 0 of 1 hit", text)
-        self.assertIn("- B3 reversed picks: 0 of 1 hit", text)
-        self.assertIn("- Home 0 v Away 0: home 2-1 | A home hit | B3 home hit | C draw miss forced", text)
-        self.assertIn("- Home 1 v Away 1: home 2-1 | A home hit | B3 away miss reversed | C home hit", text)
-        self.assertIn("- Home 2 v Away 2: draw | A draw hit", text)
-        self.assertIn("Model against market (3 settled fixture(s) with all three prices printed)", text)
+        self.assertIn("all 4 fixtures settled", text)
+        self.assertIn("- Model pick (A): 4/4 (100%)", text)
+        self.assertIn("- Rule 3 (B3): 3/4 (75%)", text)
+        self.assertIn("- Draw-forced (C): 3/4 (75%)", text)
+        self.assertLess(text.index("Model pick (A): 4/4"), text.index("Model against market (3 settled fixture(s) with all three prices printed)"))
         self.assertNotIn("Not settled yet", text)
-        self.assertEqual(self.report("HHDA").count("Review of the ticket frozen 2030-01-01 09:00 UTC (12:00 EAT)"), 1)
+        self.assertNotIn("Per fixture", text)  # the simple summary no longer lists every fixture
+        self.assertEqual(self.report("HHDA").count("Ticket review, frozen 2030-01-01 09:00 UTC (12:00 EAT)"), 1)
 
     def test_the_market_line_uses_the_devigged_prices_and_the_models_probability_of_the_actual_result(self) -> None:
         text = self.report("HHDA")
@@ -329,11 +337,12 @@ class ReportTests(unittest.TestCase):
 
     def test_a_partial_report_says_what_is_unsettled_and_counts_only_settled_picks(self) -> None:
         text = self.report("HH", upto=2)
-        self.assertIn("2 of 4 fixture(s) settled", text)
-        self.assertIn("Hits per arm (settled picks): A 2/2 | B3 1/2 | C 1/2.", text)
+        self.assertIn("2 of 4 fixtures settled", text)
+        self.assertIn("- Model pick (A): 2/2 (100%)", text)
+        self.assertIn("- Rule 3 (B3): 1/2 (50%)", text)
+        self.assertIn("- Draw-forced (C): 1/2 (50%)", text)
         self.assertIn("Not settled yet (2 of 4):", text)
         self.assertIn("- Home 2 v Away 2 (kickoff 2030-01-01 12:00 UTC (15:00 EAT))", text)
-        self.assertNotIn("- Home 2 v Away 2: draw", text)
         self.assertEqual(self._stored("HH", 2)[1:4], ("PARTIAL", 12, 6))
 
     def _stored(self, results, upto):
@@ -373,13 +382,13 @@ class ReportTests(unittest.TestCase):
     def test_a_review_longer_than_one_telegram_message_is_sent_as_several_in_order(self) -> None:
         t = make_ticket(1, n=60)
         store = FakeReviewStore([t])
-        store.settle(t, "H" * 60)
+        store.settle(t, "H" * 60, upto=0)  # nothing settled, so all 60 unsettled fixtures are listed
         _, sent, _ = run(store)
         self.assertGreater(len(sent), 1)
         self.assertTrue(all(len(part) <= rv.MESSAGE_LIMIT for part in sent))
         joined = "\n".join(sent)
-        self.assertIn("all 60 fixture(s) settled", sent[0])
-        self.assertIn("- Home 59 v Away 59:", joined)  # the last fixture is not dropped
+        self.assertIn("0 of 60 fixtures settled", sent[0])
+        self.assertIn("- Home 59 v Away 59 (kickoff", joined)  # the last fixture is not dropped
         self.assertTrue(joined.rstrip().endswith("says nothing about returns."))
         self.assertEqual(len(store.appended), 1)  # still one review, recorded once
 
@@ -387,6 +396,133 @@ class ReportTests(unittest.TestCase):
         store = FakeReviewStore([make_ticket(1)])
         summary = rv.run_review(store, now=AFTER_DUE, frozen_after=ACTIVATION, send=None, dry_run=True, show=None)
         self.assertEqual((summary["reviewed"], summary["sent"], store.appended), (1, 0, []))
+
+
+OLD = datetime(2029, 12, 30, 9, 0, tzinfo=UTC)  # frozen before the activation time, so never reviewed, only compared against
+
+
+class ComparisonTests(unittest.TestCase):
+    """The review sets this ticket against every other stored ticket and names the best ones (8 fixtures each)."""
+
+    def setUp(self) -> None:
+        self.t1 = make_ticket(1, n=8)
+        self.t2 = make_ticket(2, n=8, frozen=OLD)
+        self.t3 = make_ticket(3, n=8, frozen=OLD)
+        self.t3["kind"] = "SIMULATED"
+        self.store = FakeReviewStore([self.t1, self.t2, self.t3])
+        self.store.settle(self.t1, "HHDAHHDA")  # A 8/8, C 7/8 (its forced draw misses), B3 7/8 (its reversal misses)
+        self.store.settle(self.t2, "HHHHHHHH")  # A hits positions 0, 1, 4, 5: 4/8
+        self.store.settle(self.t3, "AAAAAAAA")  # A hits positions 3 and 7: 2/8
+
+    def text(self) -> str:
+        _, sent, _ = run(self.store)
+        return "\n".join(sent)
+
+    def test_the_ticket_is_set_against_the_pooled_rate_of_every_other_ticket_and_ranked(self) -> None:
+        text = self.text()
+        self.assertIn("- Model pick (A): 8/8 (100%)", text)
+        self.assertIn("Against the 2 other ticket(s) (correct picks out of settled picks):", text)
+        self.assertIn("- Model pick (A): 100% here, 38% on the others (2 ticket(s)); this ticket is 1 of 3.", text)
+
+    def test_the_best_tickets_are_listed_best_first_with_this_one_marked_and_a_why_line_each(self) -> None:
+        text = self.text()
+        self.assertIn("Highest hit rates, Model pick (A):", text)
+        lines = text.split("\n")
+        first = next(i for i, l in enumerate(lines) if l.startswith("1. "))
+        self.assertEqual(lines[first], "1. screenshot 01 Jan, 8 fixtures: 8/8 (100%) (this ticket)")
+        self.assertEqual(lines[first + 2], "2. screenshot 30 Dec, 8 fixtures: 4/8 (50%)")
+        self.assertEqual(lines[first + 4], "3. simulated 30 Dec, 8 fixtures: 2/8 (25%)")
+        self.assertEqual(
+            lines[first + 1],
+            "   Why: results were 4 home, 2 draw, 2 away; Model pick got 4/4 on home picks, 2/2 on draw picks, "
+            "2/2 on away picks. Home wins were 50% of results here against 50% on the others, draws 25% against 0%.",
+        )
+        self.assertIn("Best Draw-forced (C): screenshot 01 Jan, 8 fixtures, 7/8 (88%) (this ticket).", text)
+
+    def test_this_ticket_gets_its_own_why_line_whether_or_not_it_is_in_the_top_three(self) -> None:
+        text = self.text()
+        self.assertIn(
+            "Why: results were 4 home, 2 draw, 2 away; Model pick got 4/4 on home picks, 2/2 on draw picks, 2/2 on away picks.",
+            text.split("Against the 2 other")[0],  # shown in the "This ticket" block, before the comparison
+        )
+        self.store.fail_comparison = True
+        self.assertNotIn("Why:", self.text_for_new_store_with_failed_comparison())
+
+    def text_for_new_store_with_failed_comparison(self) -> str:
+        t = make_ticket(1, n=8)
+        store = FakeReviewStore([t])
+        store.fail_comparison = True
+        store.settle(t, "HHDAHHDA")
+        _, sent, _ = run(store)
+        return "\n".join(sent)
+
+    def test_a_tie_does_not_push_this_ticket_down_the_rank(self) -> None:
+        self.store.settle(self.t2, "HHDAHHDA")  # now ticket 2 also has A 8/8
+        text = self.text()
+        self.assertIn("this ticket is 1 of 3.", text)
+
+    def test_another_ticket_with_fewer_than_eight_settled_picks_is_left_out_of_the_rate_and_the_rank(self) -> None:
+        self.store.outcomes = {f: o for f, o in self.store.outcomes.items() if not f.startswith(tid(3))}
+        self.store.settle(self.t3, "AAAA", upto=4)  # only 4 settled A picks
+        text = self.text()
+        self.assertIn("Against the 2 other ticket(s)", text)  # still two others exist ...
+        self.assertIn("- Model pick (A): 100% here, 50% on the others (1 ticket(s)); this ticket is 1 of 2.", text)  # ... but one is pooled
+        self.assertNotIn("simulated 30 Dec", text)
+
+    def test_this_ticket_with_too_few_settled_picks_is_not_ranked(self) -> None:
+        store = FakeReviewStore([self.t1, self.t2, self.t3])
+        store.outcomes = dict(self.store.outcomes)
+        store.outcomes = {f: o for f, o in store.outcomes.items() if not f.startswith(tid(1))}
+        store.settle(self.t1, "HH", upto=2)
+        _, sent, _ = run(store)
+        self.assertIn("- Model pick (A): too few settled picks on this ticket to compare.", "\n".join(sent))
+
+    def test_with_no_other_ticket_the_review_says_so_and_still_gives_this_tickets_hits(self) -> None:
+        t = make_ticket(1, n=8)
+        store = FakeReviewStore([t])
+        store.settle(t, "HHDAHHDA")
+        _, sent, _ = run(store)
+        text = "\n".join(sent)
+        self.assertIn("Comparison with other tickets: no other ticket has settled picks yet.", text)
+        self.assertIn("- Model pick (A): 8/8 (100%)", text)
+        self.assertNotIn("Highest hit rates", text)
+
+    def test_when_the_comparison_cannot_be_read_the_review_is_still_sent_and_stored_once(self) -> None:
+        self.store.fail_comparison = True
+        summary, sent, _ = run(self.store)
+        self.assertEqual((summary["sent"], len(self.store.appended)), (1, 1))
+        text = "\n".join(sent)
+        self.assertIn("Comparison with other tickets: not available this time.", text)
+        self.assertIn("- Model pick (A): 8/8 (100%)", text)
+        self.assertNotIn("Highest hit rates", text)
+
+    def test_the_comparison_is_read_once_per_run_however_many_tickets_are_reviewed(self) -> None:
+        t4 = make_ticket(4, n=8, frozen=FROZEN + timedelta(hours=1))
+        self.store.tickets[tid(4)] = t4
+        self.store.settle(t4, "HHDAHHDA")
+        summary, _, _ = run(self.store)
+        self.assertEqual(summary["reviewed"], 2)
+        self.assertEqual(self.store.comparison_reads, 1)
+
+    def test_a_dry_run_that_reviews_nothing_never_reads_the_comparison(self) -> None:
+        store = FakeReviewStore([make_ticket(1, n=8)])  # nothing settled and not yet due
+        run(store, BEFORE_DUE)
+        self.assertEqual(getattr(store, "comparison_reads", 0), 0)
+
+    def test_the_comparison_wording_stays_free_of_stakes_and_profit(self) -> None:
+        text = self.text().lower()
+        for word in ("stake", "profit", "bankroll", "you should bet", "guaranteed"):
+            self.assertNotIn(word, text)
+        self.assertIn("not as proof of why", text)
+
+    def test_arm_names_are_plain_and_a_rule_arm_names_its_rule(self) -> None:
+        self.assertEqual((rv.arm_name("A"), rv.arm_name("C"), rv.arm_name("B3")), ("Model pick (A)", "Draw-forced (C)", "Rule 3 (B3)"))
+
+    def test_the_stored_summary_keeps_its_counts_unchanged(self) -> None:
+        self.text()
+        stored = self.store.appended[0][4]
+        self.assertEqual(stored["arms"], {"A": [8, 8], "B3": [7, 8], "C": [7, 8]})
+        self.assertEqual(set(stored), {"as_of", "fixtures_total", "fixtures_settled", "arms", "market_compared"})
 
 
 class MainTests(unittest.TestCase):
@@ -694,6 +830,25 @@ class AdapterTests(unittest.TestCase):
             outcomes = store().current_outcomes(["f1", "f2", "f3", "f4"])
         self.assertEqual(outcomes, {"f1": "DRAW", "f3": "HOME_WIN"})
         self.assertIn("fixture_id=in.", rec.requests[0].full_url)
+
+    def test_the_comparison_read_uses_only_tables_the_runtime_role_may_read_and_changes_nothing(self) -> None:
+        ticket = {"id": tid(1), "ticket_kind": "SCREENSHOT", "frozen_at": "2030-01-01T09:00:00Z", "fixture_count": 1}
+        pick = {"ticket_id": tid(1), "fixture_id": "f1", "arm": "A", "arm_version": "rating-v1", "pick": "HOME_WIN"}
+        result = {
+            "id": "r1", "fixture_id": "f1", "supersedes_result_id": None, "status": "FINAL", "actual_outcome": "HOME_WIN",
+            "observed_at": "2030-01-01T15:00:00Z", "source_retrieved_at": "2030-01-01T15:00:00Z",
+            "fixture": {"kickoff_at": "2030-01-01T12:00:00Z"},
+        }
+        rec = Recorder(Page([ticket]), Page([pick]), Page([result]))
+        with patch("proracle.supabase_adapter.urlopen", rec):
+            got = store().comparison_inputs()
+        self.assertEqual(got["tickets"], [ticket])
+        self.assertEqual(got["picks"], [pick])
+        self.assertEqual(got["outcomes"], {"f1": "HOME_WIN"})
+        tables = [r.full_url.split("/rest/v1/")[1].split("?")[0] for r in rec.requests]
+        self.assertEqual(tables, ["tickets", "ticket_arm_picks", "results"])
+        self.assertTrue(all(r.method == "GET" for r in rec.requests))
+        self.assertEqual([r.method for r in rec.requests].count("POST"), 0)
 
     def test_ids_are_read_in_chunks_of_forty(self) -> None:
         ids = [f"{i:08d}-0000-4000-8000-000000000000" for i in range(85)]
