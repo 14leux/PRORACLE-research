@@ -681,7 +681,7 @@ class SupabaseRESTStore:
         )
         picks = self._fetch_all(
             "ticket_arm_picks",
-            (("select", "ticket_id,fixture_id,arm,arm_version,pick,source_prediction_id"), ("order", "id.asc")),
+            (("select", "ticket_id,fixture_id,arm,arm_version,pick,source_prediction_id"), ("order", "created_at.asc,id.asc")),  # oldest first: the first pick seen for an arm and fixture is the earliest
         )
         outcomes = self.current_outcomes([str(p["fixture_id"]) for p in picks])
         prediction_ids = [str(p["source_prediction_id"]) for p in picks if p.get("source_prediction_id")]
