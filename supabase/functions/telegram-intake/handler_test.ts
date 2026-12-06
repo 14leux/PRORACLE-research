@@ -601,9 +601,7 @@ Deno.test("the scoreboard shows each rule beside A and C on the same fixtures, w
     score({ ticket_kind: "SCREENSHOT", tickets: 2, picks_settled: 10, picks_right: 6, a_right_same_fixtures: 6 }),
   ];
   await post(kit, textMessage("/scoreboard"));
-  // Screenshot and Simulated (so five rules cannot pass Telegram's length limit), then the luck check as its own message
-  assert.equal(kit.tg.sent.length, 3);
-  assert.match(kit.tg.sent[2].text, /^Luck check: not computed yet/);
+  assert.equal(kit.tg.sent.length, 2); // Screenshot and Simulated, so five rules cannot pass Telegram's length limit
   const [first, second] = kit.tg.sent.map((s) => s.text);
   assert.match(first, /calibration report card, not evidence of an edge/);
   assert.match(first, /rough 95% margin/);

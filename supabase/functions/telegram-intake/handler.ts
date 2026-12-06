@@ -381,10 +381,15 @@ const scoreboard: Route = async (c) => {
         "",
       ]
       : [];
-    await c.reply([...lines, ...scoreLines(kind, rows.filter((r) => r.ticket_kind === kind))].join("\n"));
+    const block = [...lines, ...scoreLines(kind, rows.filter((r) => r.ticket_kind === kind))].join("\n");
+    if (i < kinds.length - 1) {
+      await c.reply(block);
+    } else {
+      // The luck check rides at the end of the last message (a long one is split by the reply), so the count of messages stays one per kind.
+      const luck = await readLuck(c);
+      await c.reply(`${block}\n\n${(luck.unavailable ? [LUCK_UNAVAILABLE] : scoreboardLuckLines(luck.snapshot, c.deps.now())).join("\n")}`);
+    }
   }
-  const luck = await readLuck(c);
-  await c.reply((luck.unavailable ? [LUCK_UNAVAILABLE] : scoreboardLuckLines(luck.snapshot, c.deps.now())).join("\n"));
 };
 
 /** /eli5: the performance message in plain words, from the scoreboard, the window summary, the ticket hits and the slate counts. */

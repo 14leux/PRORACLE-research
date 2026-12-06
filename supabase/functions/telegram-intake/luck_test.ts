@@ -102,12 +102,14 @@ Deno.test("the luck wording never gives stakes, profit or advice", () => {
   }
 });
 
-Deno.test("/scoreboard sends the luck check as its own last message, with no snapshot and with one", async () => {
+Deno.test("/scoreboard ends its last message with the luck check, with no snapshot and with one", async () => {
   const kit = makeKit();
   kit.store.score = [score({})];
   await post(kit, textMessage("/scoreboard", { updateId: 9101 }));
-  assert.equal(kit.tg.sent.length, 2);
-  assert.equal(kit.tg.sent[1].text, NOT_COMPUTED);
+  assert.equal(kit.tg.sent.length, 1);  // one message per ticket kind, as before: the luck check rides at the end of the last one
+  assert.ok(kit.tg.sent[0].text.endsWith(`
+
+${NOT_COMPUTED}`));
   kit.store.luck = snapshot();
   await post(kit, textMessage("/scoreboard", { updateId: 9102 }));
   assert.match(kit.tg.sent.at(-1)!.text, /Model pick \(A\): 95 of 196/);
@@ -152,7 +154,10 @@ Deno.test("/eli5 ends with the luck lines before nothing else is lost, and a luc
   await post(kit, textMessage("/rules", { updateId: 9303 }));
   assert.match(kit.tg.sent.at(-1)!.text, /Active rules \(1 of [^\n]*[\s\S]*Luck check: could not be read this time\./);
   await post(kit, textMessage("/scoreboard", { updateId: 9304 }));
-  assert.equal(kit.tg.sent.at(-1)!.text, "Luck check: could not be read this time.");
+  assert.ok(kit.tg.sent.at(-1)!.text.endsWith(`
+
+Luck check: could not be read this time.`));
+  assert.match(kit.tg.sent.at(-1)!.text, /Screenshot tickets:|Simulated tickets:/);
 });
 
 Deno.test("the help text still fits and no new command was added for the luck check", () => {
