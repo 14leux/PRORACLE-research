@@ -720,6 +720,19 @@ class AdapterReadTests(unittest.TestCase):
             if requests == 2:
                 self.assertEqual(rec.requests[1].get_method(), "PATCH")
 
+    def test_the_luck_snapshot_store_methods_read_the_newest_digest_and_insert_one_row(self) -> None:
+        digest = "a" * 64
+        rec = Recorder(page([{"input_digest": digest}]), page([]), Response())
+        with patch("proracle.supabase_adapter.urlopen", rec):
+            s = store()
+            self.assertEqual(s.latest_luck_digest(), digest)
+            self.assertIsNone(s.latest_luck_digest())
+            s.append_luck_snapshot(digest, {"version": 1})
+        get, _, post = rec.requests
+        self.assertIn("luck_snapshots?select=input_digest&order=computed_at.desc&limit=1", get.full_url)
+        self.assertEqual(post.get_method(), "POST")
+        self.assertEqual(json.loads(post.data), {"input_digest": digest, "payload": {"version": 1}})
+
     def test_fixture_and_score_id_lookups(self) -> None:
         rec = Recorder(page([{"id": "f1", "source_event_key": "k1"}, {"id": "f2", "source_event_key": "k2"}]), page([{"fixture_id": "f1"}]))
         with patch("proracle.supabase_adapter.urlopen", rec):

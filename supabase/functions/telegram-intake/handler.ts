@@ -27,6 +27,7 @@ import {
   SLATE_MAX_ROWS,
 } from "./commands.ts";
 import { buildEli5, marginPoints } from "./eli5.ts";
+import { eli5LuckLines, type LuckSnapshot, rulesLuckLines, scoreboardLuckLines } from "./luck.ts";
 import { buildAliases, MATCH_WINDOW_MS, matchRows, type MatchedRow, seedAliases } from "./matching.ts";
 import { canonicalRule, describeRule, parseRule } from "./rules.ts";
 import type { AuditAction, AuditOutcome, DayUsage, IntakeStore, ReadKind, RuleRecord, ScoreRow, StoredRead, UpdateKind } from "./store.ts";
@@ -302,6 +303,11 @@ const rules: Route = async (c) => {
     : ["No rule is active, so tickets get arms A and C only."];
   if (pending) lines.push(`Waiting for YES or NO: rule v${pending.version}: ${describeRule(pending.structure)}`);
   if (retiring) lines.push(`Waiting for YES or NO: stop rule v${retiring.version}`);
+  // The luck lines are a bonus: if the snapshot cannot be read, the rules still go out.
+  const luck = await readLuck(c);
+  if (active.length > 0 || luck.unavailable) {
+    lines.push("", ...(luck.unavailable ? [LUCK_UNAVAILABLE] : rulesLuckLines(luck.snapshot, c.deps.now(), active.map((r) => r.version))));
+  }
   await c.reply(lines.join("\n"));
 };
 
@@ -350,6 +356,17 @@ function scoreLines(kind: string, rows: readonly ScoreRow[]): string[] {
   return lines;
 }
 
+const LUCK_UNAVAILABLE = "Luck check: could not be read this time.";
+
+/** The newest luck snapshot; a read failure never stops the reply it is added to. */
+async function readLuck(c: { deps: { store: IntakeStore } }): Promise<{ snapshot: LuckSnapshot | null; unavailable: boolean }> {
+  try {
+    return { snapshot: await c.deps.store.luckSnapshot(), unavailable: false };
+  } catch {
+    return { snapshot: null, unavailable: true };
+  }
+}
+
 const scoreboard: Route = async (c) => {
   const rows = await c.deps.store.scoreboard();
   await c.audit("VIEW", "OK", "scoreboard");
@@ -364,7 +381,14 @@ const scoreboard: Route = async (c) => {
         "",
       ]
       : [];
-    await c.reply([...lines, ...scoreLines(kind, rows.filter((r) => r.ticket_kind === kind))].join("\n"));
+    const block = [...lines, ...scoreLines(kind, rows.filter((r) => r.ticket_kind === kind))].join("\n");
+    if (i < kinds.length - 1) {
+      await c.reply(block);
+    } else {
+      // The luck check rides at the end of the last message (a long one is split by the reply), so the count of messages stays one per kind.
+      const luck = await readLuck(c);
+      await c.reply(`${block}\n\n${(luck.unavailable ? [LUCK_UNAVAILABLE] : scoreboardLuckLines(luck.snapshot, c.deps.now())).join("\n")}`);
+    }
   }
 };
 
@@ -385,8 +409,11 @@ const eli5: Route = async (c) => {
   } catch {
     notes += " (ticket check unavailable)";
   }
+  const luck = await readLuck(c);
+  if (luck.unavailable) notes += " (luck check unavailable)";
   await c.audit("ELI5", "OK", `arms=${new Set(score.map((r) => r.arm_version)).size}${notes}`);
-  await c.reply(buildEli5(score, windows, slate, hits, c.deps.now()));
+  const text = buildEli5(score, windows, slate, hits, c.deps.now());
+  await c.reply(`${text}\n\n${(luck.unavailable ? [LUCK_UNAVAILABLE] : eli5LuckLines(luck.snapshot, c.deps.now())).join("\n")}`);
 };
 
 interface FileRef {

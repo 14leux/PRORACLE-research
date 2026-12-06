@@ -12,6 +12,8 @@
 #   - every action is pinned to a full commit SHA, and dispatched values reach the script only through
 #     `env:`, never by interpolation into `run:`
 #   - logs carry counts only: a dry run prints no fixture names (this repository's logs are public)
+#   - after the reviews, one extra step stores the luck snapshot the bot shows (proracle.luck_snapshot); it
+#     runs on every trigger, cannot fail the job and holds no Telegram secret
 name: Ticket review
 
 on:
@@ -70,6 +72,20 @@ jobs:
           if [ "$DRY_RUN" != "false" ]; then set -- "$@" --dry-run; fi
           if [ -n "$FROZEN_AFTER_INPUT" ]; then set -- "$@" --frozen-after "$FROZEN_AFTER_INPUT"; fi
           "$@"
+
+      - name: Store the luck snapshot for the bot (counts only; never stops a review)
+        # Runs after the reviews on every scheduled run and every hand run, even a dry-run review: it sends
+        # nothing and only appends one small summary row when the numbers changed. A failure here cannot fail the
+        # job (continue-on-error), and no Telegram secret is given to it.
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          PRORACLE_DB_SCHEMA: proracle
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.PRORACLE_RUNTIME_JWT }}
+          SUPABASE_API_KEY: ${{ secrets.SUPABASE_API_KEY }}
+        run: python -m proracle.luck_snapshot
 
       - name: Notify failure
         if: failure()

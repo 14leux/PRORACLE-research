@@ -3,6 +3,7 @@
 
 import type { Deps } from "./handler.ts";
 import { DEFAULT_TOKEN_BUDGET } from "./commands.ts";
+import type { LuckSnapshot } from "./luck.ts";
 import type { MatchedHistoryRow, MatchedRow, StoredFixture } from "./matching.ts";
 import type {
   AuditAction,
@@ -53,6 +54,7 @@ export class FakeStore implements IntakeStore {
   windows: WindowRow[] = [];
   hits: TicketHitRow[] = [];
   slate: SlateScoreRow | null = null;
+  luck: LuckSnapshot | null = null;
   failOn: string | null = null;
   touched = 0;
 
@@ -231,6 +233,11 @@ export class FakeStore implements IntakeStore {
   slateScore(): Promise<SlateScoreRow | null> {
     this.guard("slateScore");
     return Promise.resolve(this.slate);
+  }
+
+  luckSnapshot(): Promise<LuckSnapshot | null> {
+    this.guard("luckSnapshot");
+    return Promise.resolve(this.luck);
   }
 }
 

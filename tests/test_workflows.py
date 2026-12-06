@@ -89,6 +89,25 @@ class WorkflowRulesTest(unittest.TestCase):
         self.assertIn("group: ticket-review", text)  # one run at a time
         self.assertIn("cancel-in-progress: false", text)
 
+    def test_the_review_workflow_stores_a_luck_snapshot_after_the_reviews_without_ever_failing_the_job(self) -> None:
+        text = code(ROOT / ".github" / "workflows" / "ticket_review.yml")
+        review_at = text.index("python -m proracle.review")
+        step_start = text.index("- name: Store the luck snapshot")
+        step = text[step_start:text.index("- name: Notify failure")]
+        self.assertGreater(step_start, review_at)  # after the reviews
+        self.assertIn("continue-on-error: true", step)  # cannot fail the job
+        self.assertIn("if: ${{ !cancelled() }}", step)  # runs even when a review stopped, on every trigger
+        self.assertIn("timeout-minutes:", step)
+        self.assertIn("run: python -m proracle.luck_snapshot", step)
+        # a manual dry-run review still stores the snapshot: the step has no dry-run switch of its own
+        self.assertNotIn("DRY_RUN", step)
+        self.assertNotIn("--dry-run", step)
+        self.assertNotIn("github.event", step)
+        # it needs no Telegram secret and never the service-role key
+        self.assertNotIn("TELEGRAM", step)
+        self.assertNotRegex(step.lower(), r"service_role")
+        self.assertIn("secrets.PRORACLE_RUNTIME_JWT", step)
+
     def test_ci_runs_the_deno_tests_from_a_checksummed_release_with_no_third_party_action_or_secrets(self) -> None:
         text = code(ROOT / ".github" / "workflows" / "ci.yml")
         # The repository allows GitHub-owned actions only, so a third-party setup action would stop
