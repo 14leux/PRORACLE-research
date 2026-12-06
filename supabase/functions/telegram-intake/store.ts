@@ -2,6 +2,7 @@
 // implementation. It touches only the proracle intake and ticket tables, as service_role, and never
 // stores an image or message text.
 
+import { type LuckSnapshot, parseSnapshot } from "./luck.ts";
 import type { RuleV1 } from "./rules.ts";
 import type { MatchedHistoryRow, MatchedRow, StoredFixture } from "./matching.ts";
 import type { FetchLike, ParsedRow, RejectedRow } from "./vision.ts";
@@ -196,6 +197,8 @@ export interface IntakeStore {
   ticketHits(): Promise<TicketHitRow[]>;
   /** Settled slate counts (the view intake_slate_score); null while there is no row to read. */
   slateScore(): Promise<SlateScoreRow | null>;
+  /** The newest luck snapshot (table luck_snapshots), or null when there is none or it is not shaped as expected. */
+  luckSnapshot(): Promise<LuckSnapshot | null>;
 }
 
 export class StoreError extends Error {
@@ -572,5 +575,12 @@ export class PostgrestStore implements IntakeStore {
   async slateScore(): Promise<SlateScoreRow | null> {
     const rows = await this.rest("GET", "intake_slate_score", { query: [["select", "*"]] });
     return Array.isArray(rows) && rows.length > 0 ? (rows[0] as SlateScoreRow) : null;
+  }
+
+  async luckSnapshot(): Promise<LuckSnapshot | null> {
+    const rows = await this.rest("GET", "luck_snapshots", {
+      query: [["select", "computed_at,payload"], ["order", "computed_at.desc"], ["limit", "1"]],
+    });
+    return Array.isArray(rows) && rows.length > 0 ? parseSnapshot(rows[0]) : null;
   }
 }

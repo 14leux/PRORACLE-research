@@ -99,7 +99,7 @@ Deno.test("the margin is the scoreboard's own margin of error", async () => {
   const kit = makeKit();
   kit.store.score = [score({ picks_settled: 100 })];
   await post(kit, textMessage("/scoreboard"));
-  assert.match(kit.tg.sent.at(-1)!.text, new RegExp(`±${marginPoints(100)} pts`));
+  assert.match(kit.tg.sent[0].text, new RegExp(`±${marginPoints(100)} pts`));  // the luck check is a separate, later message
   assert.equal(marginPoints(100), 10);
   assert.equal(marginPoints(25), 20);
 });

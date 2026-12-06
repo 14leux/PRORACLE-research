@@ -42,6 +42,7 @@ _TABLES = frozenset(
         "intake_ticket_rows",
         "intake_active_rules",  # migration 20261128000000 (several rules at once)
         "ticket_reviews",  # migration 20261129000000: the runtime role can read and insert (one review per ticket)
+        "luck_snapshots",  # migration 20261206000000: the runtime role can read and insert (append-only snapshots)
     }
 )
 _CANDIDATE_FIXTURE = "fixture:fixtures!predictions_fixture_id_fkey(competition_id,competition_name,status)"
@@ -824,6 +825,30 @@ class SupabaseRESTStore:
             ),
         )
         return [dict(r, received_at=read_at[str(r["intake_id"])]) for r in rows if str(r["intake_id"]) in read_at]
+
+    def latest_luck_digest(self) -> str | None:
+        """The input digest of the newest luck snapshot, or None when there is none."""
+        value, _ = self._request(
+            "GET",
+            "luck_snapshots",
+            query=(("select", "input_digest"), ("order", "computed_at.desc"), ("limit", "1")),
+        )
+        rows = self._rows(value)
+        if not rows:
+            return None
+        digest = rows[0].get("input_digest")
+        if not isinstance(digest, str):
+            raise SupabaseStoreError()
+        return digest
+
+    def append_luck_snapshot(self, input_digest: str, payload: Mapping[str, Any]) -> None:
+        """Store one luck snapshot. The database refuses a second row with the same digest."""
+        self._request(
+            "POST",
+            "luck_snapshots",
+            payload={"input_digest": input_digest, "payload": dict(payload)},
+            prefer="return=minimal",
+        )
 
     def append_review(
         self, ticket_id: str, completeness: str, picks_total: int, picks_settled: int, summary: Mapping[str, Any]
