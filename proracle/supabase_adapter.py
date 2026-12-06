@@ -59,6 +59,10 @@ class SupabaseStoreError(Exception):
         super().__init__(self.error_code)
 
 
+class ImpossibleResultRow(SupabaseStoreError):
+    """A stored result that looks available before its fixture's kickoff (usually the fixture was moved later)."""
+
+
 def _utc_text(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -131,6 +135,8 @@ class SupabaseRESTStore:
         self._page_size = page_size
         self._max_pages = max_pages
         self._max_retries = max_retries
+        self.fixture_reopen_skipped = 0  # source tried to reopen a COMPLETED fixture; left as it is (IMP-071)
+        self.skipped_result_rows = 0  # results left out because they look available before kickoff (IMP-071)
         self._sleep = sleeper
 
     # Only requests that are safe to repeat are retried. GET reads; PATCH sets the same
@@ -234,6 +240,12 @@ class SupabaseRESTStore:
                 fixture_id = UUID(str(existing[0]["id"]))
             except (KeyError, ValueError, AttributeError) as error:
                 raise SupabaseStoreError() from error
+            if existing[0].get("status") == "COMPLETED" and match.fixture_status != "COMPLETED":
+                # The source now shows an already finished match as upcoming (a moved or reused event). Moving
+                # the kickoff would make its stored result look known before kickoff, so the fixture stays as
+                # it is and the case is counted (IMP-071).
+                self.fixture_reopen_skipped += 1
+                return fixture_id
             self._request(
                 "PATCH",
                 "fixtures",
@@ -388,7 +400,7 @@ class SupabaseRESTStore:
             row.get("source_retrieved_at") or row.get("observed_at"), "available_at"
         )
         if available_at < kickoff_at:
-            raise SupabaseStoreError()
+            raise ImpossibleResultRow()
         return ResultVersion(
             result_id=row["id"],
             fixture_id=fixture_id,
@@ -398,6 +410,20 @@ class SupabaseRESTStore:
             kickoff_at=kickoff_at,
             available_at=available_at,
         )
+
+    def _usable_versions(self, rows: Sequence[Mapping[str, Any]]) -> list[ResultVersion]:
+        """Result versions for the rows, leaving out (and counting) any that look available before kickoff.
+
+        One such row used to stop every run that reads all results (IMP-071). It is skipped, never guessed
+        at; `skipped_result_rows` carries the count and no name or id is printed.
+        """
+        versions: list[ResultVersion] = []
+        for row in rows:
+            try:
+                versions.append(self._result_version(row))
+            except ImpossibleResultRow:
+                self.skipped_result_rows += 1
+        return versions
 
     def result_versions(self) -> list[ResultVersion]:
         """Read every result version, whatever its status, so supersession stays intact."""
@@ -411,7 +437,7 @@ class SupabaseRESTStore:
                 ("order", "id.asc"),
             ),
         )
-        return [self._result_version(row) for row in rows]
+        return self._usable_versions(rows)
 
     def rating_results(self) -> list[RatingResult]:
         """Current FINAL results with their fixture's team labels, for the rating model.
@@ -432,7 +458,11 @@ class SupabaseRESTStore:
         versions: list[ResultVersion] = []
         teams: dict[str, tuple[str, str]] = {}
         for row in rows:
-            version = self._result_version(row)
+            try:
+                version = self._result_version(row)
+            except ImpossibleResultRow:
+                self.skipped_result_rows += 1
+                continue
             fixture = row["fixture"]
             home, away = fixture.get("home_team"), fixture.get("away_team")
             if not isinstance(home, str) or not isinstance(away, str):
@@ -707,7 +737,7 @@ class SupabaseRESTStore:
                     ("order", "id.asc"),
                 ),
             )
-            versions.extend(self._result_version(row) for row in rows)
+            versions.extend(self._usable_versions(rows))
         try:
             current, _non_final = current_training_results(versions)
         except ValueError:
@@ -964,7 +994,11 @@ class SupabaseRESTStore:
         versions: list[ResultVersion] = []
         competition_of: dict[str, str] = {}
         for row in rows:
-            versions.append(self._result_version(row))
+            try:
+                versions.append(self._result_version(row))
+            except ImpossibleResultRow:
+                self.skipped_result_rows += 1
+                continue
             competition = row["fixture"].get("competition_id")
             if isinstance(competition, str):
                 competition_of[str(row["fixture_id"])] = competition

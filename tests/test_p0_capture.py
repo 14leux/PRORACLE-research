@@ -657,6 +657,69 @@ class AdapterReadTests(unittest.TestCase):
         self.assertEqual((counts.total, counts.draws), (4, 2))
         self.assertEqual(dict(counts.by_competition), {"L1": (2, 0), "L2": (1, 1)})
 
+    def _moved_fixture_rows(self) -> list[dict]:
+        def result(rid, fid, kickoff, outcome="DRAW"):
+            return {
+                "id": rid,
+                "fixture_id": fid,
+                "supersedes_result_id": None,
+                "status": "FINAL",
+                "actual_outcome": outcome,
+                "observed_at": "2030-01-01T21:00:00Z",
+                "source_retrieved_at": "2030-01-01T21:00:00Z",
+                "fixture": {"kickoff_at": kickoff, "competition_id": "L1", "home_team": "H", "away_team": "A"},
+            }
+
+        # r2's fixture was moved to a kickoff after its result was stored (IMP-071); r1 and r3 are fine.
+        return [
+            result("r1", "fa", "2030-01-01T18:00:00Z"),
+            result("r2", "fb", "2030-02-01T18:00:00Z"),
+            result("r3", "fc", "2030-01-01T18:00:00Z", "HOME_WIN"),
+        ]
+
+    def test_a_result_that_looks_available_before_kickoff_is_skipped_and_counted_not_fatal(self) -> None:
+        rows = self._moved_fixture_rows()
+        calls = {
+            "draw_counts": lambda s: (s.draw_counts().total, s.skipped_result_rows),
+            "current_results": lambda s: (sorted(s.current_results(["fa", "fb", "fc"])), s.skipped_result_rows),
+            "result_versions": lambda s: (len(s.result_versions()), s.skipped_result_rows),
+            "rating_results": lambda s: (len(s.rating_results()), s.skipped_result_rows),
+        }
+        expected = {
+            "draw_counts": (2, 1),
+            "current_results": (["fa", "fc"], 1),
+            "result_versions": (2, 1),
+            "rating_results": (2, 1),
+        }
+        for name, call in calls.items():
+            with patch("proracle.supabase_adapter.urlopen", Recorder(page(rows))):
+                self.assertEqual(call(store()), expected[name], name)
+
+    def test_a_malformed_result_row_still_stops_the_read(self) -> None:
+        rows = self._moved_fixture_rows()
+        rows[0]["actual_outcome"] = "SIDEWAYS"
+        with patch("proracle.supabase_adapter.urlopen", Recorder(page(rows))):
+            with self.assertRaises(SupabaseStoreError):
+                store().draw_counts()
+
+    def test_a_completed_fixture_is_not_reopened_by_the_source_but_other_updates_still_apply(self) -> None:
+        def existing(status):
+            return page([{"id": "6c1dd748-6eb9-4420-b16a-3a852816854e", "kickoff_at": "2030-01-01T18:00:00Z", "status": status, "source_event_key": "1"}])
+
+        cases = {
+            ("COMPLETED", False): (1, 1),  # source says upcoming again: no PATCH, counted
+            ("COMPLETED", True): (2, 0),  # still finished: kickoff or status update goes through
+            ("SCHEDULED", False): (2, 0),  # a normal reschedule goes through
+        }
+        for (stored, finished), (requests, skipped) in cases.items():
+            rec = Recorder(existing(stored))
+            s = store()
+            with patch("proracle.supabase_adapter.urlopen", rec):
+                s._save_fixture(bsd_match(1, "2030-02-01T18:00:00Z", finished=finished))
+            self.assertEqual((len(rec.requests), s.fixture_reopen_skipped), (requests, skipped), (stored, finished))
+            if requests == 2:
+                self.assertEqual(rec.requests[1].get_method(), "PATCH")
+
     def test_fixture_and_score_id_lookups(self) -> None:
         rec = Recorder(page([{"id": "f1", "source_event_key": "k1"}, {"id": "f2", "source_event_key": "k2"}]), page([{"fixture_id": "f1"}]))
         with patch("proracle.supabase_adapter.urlopen", rec):

@@ -71,3 +71,9 @@ Applied on 2026-10-17, when the repository was published. Read each setting back
 ## Releases
 
 Tag a release only from a commit on `main` that passed CI and that the maintainer has reviewed. The production runtime runs the default branch; review every change to `runtime.yml` and the modules it runs as security-sensitive.
+
+## A result that looks available before kickoff
+
+If a fixture's kickoff is moved later after its result was stored (the source changed the date), that result looks as if it was known before the match. Reads of all results used to stop on it, which stopped ticket freezing and the Runtime run. They now leave that one result out and count it (`skipped_result_rows` on the store); nothing is printed about which row. The skipped fixture simply has no result until its kickoff is corrected or it is replayed. A malformed result row still stops the read.
+
+To stop it happening again, the fixture sync no longer reopens a fixture that is already `COMPLETED`: if the source shows that event as upcoming, the stored fixture is left as it is and the case is counted (`fixture_reopen_skipped`). Reschedules of fixtures that are not completed, and updates that keep a fixture completed, still apply.
