@@ -702,6 +702,24 @@ class AdapterReadTests(unittest.TestCase):
             with self.assertRaises(SupabaseStoreError):
                 store().draw_counts()
 
+    def test_a_completed_fixture_is_not_reopened_by_the_source_but_other_updates_still_apply(self) -> None:
+        def existing(status):
+            return page([{"id": "6c1dd748-6eb9-4420-b16a-3a852816854e", "kickoff_at": "2030-01-01T18:00:00Z", "status": status, "source_event_key": "1"}])
+
+        cases = {
+            ("COMPLETED", False): (1, 1),  # source says upcoming again: no PATCH, counted
+            ("COMPLETED", True): (2, 0),  # still finished: kickoff or status update goes through
+            ("SCHEDULED", False): (2, 0),  # a normal reschedule goes through
+        }
+        for (stored, finished), (requests, skipped) in cases.items():
+            rec = Recorder(existing(stored))
+            s = store()
+            with patch("proracle.supabase_adapter.urlopen", rec):
+                s._save_fixture(bsd_match(1, "2030-02-01T18:00:00Z", finished=finished))
+            self.assertEqual((len(rec.requests), s.fixture_reopen_skipped), (requests, skipped), (stored, finished))
+            if requests == 2:
+                self.assertEqual(rec.requests[1].get_method(), "PATCH")
+
     def test_fixture_and_score_id_lookups(self) -> None:
         rec = Recorder(page([{"id": "f1", "source_event_key": "k1"}, {"id": "f2", "source_event_key": "k2"}]), page([{"fixture_id": "f1"}]))
         with patch("proracle.supabase_adapter.urlopen", rec):

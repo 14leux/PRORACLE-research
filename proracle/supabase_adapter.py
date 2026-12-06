@@ -135,6 +135,7 @@ class SupabaseRESTStore:
         self._page_size = page_size
         self._max_pages = max_pages
         self._max_retries = max_retries
+        self.fixture_reopen_skipped = 0  # source tried to reopen a COMPLETED fixture; left as it is (IMP-071)
         self.skipped_result_rows = 0  # results left out because they look available before kickoff (IMP-071)
         self._sleep = sleeper
 
@@ -239,6 +240,12 @@ class SupabaseRESTStore:
                 fixture_id = UUID(str(existing[0]["id"]))
             except (KeyError, ValueError, AttributeError) as error:
                 raise SupabaseStoreError() from error
+            if existing[0].get("status") == "COMPLETED" and match.fixture_status != "COMPLETED":
+                # The source now shows an already finished match as upcoming (a moved or reused event). Moving
+                # the kickoff would make its stored result look known before kickoff, so the fixture stays as
+                # it is and the case is counted (IMP-071).
+                self.fixture_reopen_skipped += 1
+                return fixture_id
             self._request(
                 "PATCH",
                 "fixtures",
