@@ -58,7 +58,23 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Check the stored result chains (read-only, counts only)
+        # Fails loudly with the real reason, before any cycle work, if stored results are inconsistent
+        # (a fork or a missing link). The repository and its logs are public: counts only, no ids or names.
+        id: integrity
+        env:
+          PRORACLE_DB_SCHEMA: proracle
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.PRORACLE_RUNTIME_JWT }}
+          SUPABASE_API_KEY: ${{ secrets.SUPABASE_API_KEY }}
+        run: |
+          code=0
+          python -m proracle.integrity || code=$?
+          if [ "$code" -eq 5 ]; then echo "failure_kind=data check" >> "$GITHUB_OUTPUT"; fi
+          exit "$code"
+
       - name: Run PRORACLE (standard library only, nothing to install)
+        id: cycle
         env:
           EXECUTE: ${{ github.event_name == 'schedule' && 'true' || github.event.inputs.execute }}
           PRORACLE_HISTORY_DAYS: ${{ github.event_name == 'schedule' && '2' || github.event.inputs.history_days }}
@@ -74,7 +90,11 @@ jobs:
         run: |
           if [ "$EXECUTE" = "true" ]; then MODE=--execute; else MODE=--dry-run; fi
           start=$(date +%s)
-          python -m proracle.self_hosted "$MODE"
+          code=0
+          python -m proracle.self_hosted "$MODE" || code=$?
+          # Exit code 5 = the database answered but its data failed a consistency check (not an outage).
+          if [ "$code" -eq 5 ]; then echo "failure_kind=data check" >> "$GITHUB_OUTPUT"; fi
+          if [ "$code" -ne 0 ]; then exit "$code"; fi
           echo "PRORACLE run took $(( $(date +%s) - start )) seconds (mode: $MODE)"
 
       - name: Daily aggregate summary (morning schedule, or manual send_summary)
@@ -95,8 +115,9 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FAILURE_KIND: ${{ steps.integrity.outputs.failure_kind || steps.cycle.outputs.failure_kind }}
         run: |
           curl --silent --show-error --max-time 20 \
             "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
-            --data-urlencode "text=PRORACLE FAILURE - cycle. Run: ${RUN_URL}" > /dev/null
+            --data-urlencode "text=PRORACLE FAILURE - cycle${FAILURE_KIND:+ (${FAILURE_KIND})}. Run: ${RUN_URL}" > /dev/null

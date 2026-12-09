@@ -74,6 +74,16 @@ Tag a release only from a commit on `main` that passed CI and that the maintaine
 
 ## A result that looks available before kickoff
 
-If a fixture's kickoff is moved later after its result was stored (the source changed the date), that result looks as if it was known before the match. Reads of all results used to stop on it, which stopped ticket freezing and the Runtime run. They now leave that one result out and count it (`skipped_result_rows` on the store); nothing is printed about which row. The skipped fixture simply has no result until its kickoff is corrected or it is replayed. A malformed result row still stops the read.
+If a fixture's kickoff is moved later after its result was stored (the source changed the date), that result looks as if it was known before the match. No result row is ever dropped and no correction link is ever changed. For each fixture the current result is the one version nothing supersedes, and it counts only if it became available at or after kickoff. If the current version looks available before kickoff, that fixture has no current result: it is counted (`quarantined_result_fixtures` on the store, printed in the run summary) and never replaced by an older version, because that would be a guess. A correction that is itself valid replaces an earlier row that looks early, and is judged on its own row alone. Nothing is printed about which row.
+
+A genuinely inconsistent chain (a fork with two current versions, a link to a missing version, a malformed row) stops the read as a **data** failure, not a database outage: stderr says `PERSISTENCE_FAILED kind=data`, the exit code is 5 (3 still means the database could not be read or written), the ticket reply says the stored results failed a consistency check, and the failure notice reads "(data check)". The Runtime workflow starts with `python -m proracle.integrity`, a read-only check that prints counts only (`rows`, `fixtures`, `quarantined_heads`, `orphan_links`, `multi_head_fixtures`) and exits 5 if `orphan_links` or `multi_head_fixtures` is not zero.
+
+The repository and its Actions logs are public, so logs carry no ids or names. To find the rows behind a count, run this SELECT-only query privately (service role, never from a workflow):
+
+```sql
+select r.id, r.fixture_id, r.supersedes_result_id, r.created_at
+from proracle.results r join proracle.fixtures f on f.id = r.fixture_id
+where coalesce(r.source_retrieved_at, r.observed_at) < f.kickoff_at;
+```
 
 To stop it happening again, the fixture sync no longer reopens a fixture that is already `COMPLETED`: if the source shows that event as upcoming, the stored fixture is left as it is and the case is counted (`fixture_reopen_skipped`). Reschedules of fixtures that are not completed, and updates that keep a fixture completed, still apply.

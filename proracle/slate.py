@@ -207,8 +207,8 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
         print(format_score(score, datetime.now(timezone.utc)))
         print("\n".join(luck_text))
     except SupabaseStoreError as error:
-        print(f"PRORACLE slate scoring stopped: {error.error_code}", file=sys.stderr)
-        return 3
+        print(f"PRORACLE slate scoring stopped: {error.stop_label}", file=sys.stderr)
+        return error.exit_code
     return 0
 
 

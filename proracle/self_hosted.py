@@ -259,6 +259,7 @@ def run_self_hosted(
         summary["failures_written"] += 1
 
     training = store.training_results()
+    summary["quarantined_result_fixtures"] = store.quarantined_result_fixtures  # fixtures with no current result (IMP-072)
     predicted_at = clock().astimezone(timezone.utc)
     # Both identities use the same prediction time, so they are compared at the same run.
     rating_state = _rating_state(store, predicted_at, summary)
@@ -413,8 +414,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"PRORACLE stopped: {error.error_code}", file=sys.stderr)
         return 2
     except SupabaseStoreError as error:
-        print(f"PRORACLE stopped: {error.error_code}", file=sys.stderr)
-        return 3
+        print(f"PRORACLE stopped: {error.stop_label}", file=sys.stderr)
+        return error.exit_code
     except ValueError as error:
         # ValueError messages contain only local config field names or safe validation labels.
         print(f"PRORACLE configuration/input error: {error}", file=sys.stderr)

@@ -314,6 +314,8 @@ class FakeBSD:
 
 
 class FakeRunStore(FakeTicketStore):
+    quarantined_result_fixtures = 0
+
     def __init__(self, *, result_added=True, fail_scores=False, ticket_pool=None):
         super().__init__(ticket_pool or [])
         self.result_added, self.fail_scores = result_added, fail_scores
@@ -677,18 +679,18 @@ class AdapterReadTests(unittest.TestCase):
             result("r3", "fc", "2030-01-01T18:00:00Z", "HOME_WIN"),
         ]
 
-    def test_a_result_that_looks_available_before_kickoff_is_skipped_and_counted_not_fatal(self) -> None:
+    def test_a_result_that_looks_available_before_kickoff_is_quarantined_and_counted_not_fatal(self) -> None:
         rows = self._moved_fixture_rows()
         calls = {
-            "draw_counts": lambda s: (s.draw_counts().total, s.skipped_result_rows),
-            "current_results": lambda s: (sorted(s.current_results(["fa", "fb", "fc"])), s.skipped_result_rows),
-            "result_versions": lambda s: (len(s.result_versions()), s.skipped_result_rows),
-            "rating_results": lambda s: (len(s.rating_results()), s.skipped_result_rows),
+            "draw_counts": lambda s: (s.draw_counts().total, s.quarantined_result_fixtures),
+            "current_results": lambda s: (sorted(s.current_results(["fa", "fb", "fc"])), s.quarantined_result_fixtures),
+            "result_versions": lambda s: (len(s.result_versions()), s.quarantined_result_fixtures),
+            "rating_results": lambda s: (len(s.rating_results()), s.quarantined_result_fixtures),
         }
         expected = {
             "draw_counts": (2, 1),
             "current_results": (["fa", "fc"], 1),
-            "result_versions": (2, 1),
+            "result_versions": (3, 0),  # every row is kept; the count is set where chains are resolved
             "rating_results": (2, 1),
         }
         for name, call in calls.items():

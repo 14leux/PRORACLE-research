@@ -330,9 +330,15 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
         reply("I could not freeze that ticket: " + str(error) + ".")
         return 2
     except SupabaseStoreError as error:
-        print(f"PRORACLE ticket mode stopped: {error.error_code}", file=sys.stderr)
-        reply("I could not freeze that ticket because the database was unavailable. Nothing was changed.")
-        return 3
+        print(f"PRORACLE ticket mode stopped: {error.stop_label}", file=sys.stderr)
+        if error.kind == "data":
+            reply(
+                "I could not freeze that ticket: stored results failed a consistency check "
+                "(data, not the database). Nothing was changed."
+            )
+        else:
+            reply("I could not freeze that ticket because the database was unavailable. Nothing was changed.")
+        return error.exit_code
     print("PRORACLE ticket mode complete: " + " ".join(f"{k}={v}" for k, v in summary.items()))
     return 0
 

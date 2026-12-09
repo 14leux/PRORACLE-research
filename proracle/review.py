@@ -626,8 +626,8 @@ def _main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) -
         print("PRORACLE review stopped: the Telegram send failed; nothing more was sent", file=sys.stderr)
         return 4
     except SupabaseStoreError as error:
-        print(f"PRORACLE review stopped: {error.error_code}", file=sys.stderr)
-        return 3
+        print(f"PRORACLE review stopped: {error.stop_label}", file=sys.stderr)
+        return error.exit_code
     mode = "dry-run" if args.dry_run else "real"
     print(f"PRORACLE review complete ({mode}): " + " ".join(f"{k}={v}" for k, v in summary.items()))
     return 0

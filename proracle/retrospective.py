@@ -61,22 +61,26 @@ class Cohort:
     sha256: str
 
 
-def resolve_version(
+def classify_chain(
     versions: Iterable[ResultVersion], *, known_before: datetime | None = None
-) -> ResultVersion | None:
-    """Return the current version of one fixture's chain, optionally as known at a time.
+) -> tuple[ResultVersion | None, bool]:
+    """The current version of one fixture's chain, and whether the fixture is quarantined.
 
-    ``known_before`` keeps only versions available strictly earlier, so a later
-    correction can never change what a past training set could have known.
+    Every version is kept and every link is followed; no row is ever dropped (DECISION 260, IMP-072).
+    The current version is the single one nothing supersedes. It counts only if it became available at
+    or after its fixture's kickoff; otherwise the fixture has NO current result and is quarantined
+    (``(None, True)``). A quarantined head never falls back to its predecessor, because that would be a
+    guess. A superseded version is never judged on its own: only the head can be the answer, and it is
+    judged on its own row, so nothing is inherited from an earlier version.
+
+    ``known_before`` keeps only versions available strictly earlier, so a later correction can never
+    change what a past training set could have known.
     """
     considered = [
         version
         for version in versions
         if known_before is None or version.available_at < known_before
     ]
-    for version in considered:
-        if version.available_at < version.kickoff_at:
-            raise ValueError("a result cannot be available before kickoff")
     ids = {version.result_id for version in considered}
     superseded = {version.supersedes_id for version in considered if version.supersedes_id}
     if not superseded <= ids and known_before is None:
@@ -84,20 +88,37 @@ def resolve_version(
     heads = [version for version in considered if version.result_id not in superseded]
     if len(heads) > 1:
         raise ValueError("ambiguous result chain: more than one current version")
-    return heads[0] if heads else None
+    if not heads:
+        return None, False
+    head = heads[0]
+    if head.available_at < head.kickoff_at:
+        return None, True
+    return head, False
 
 
-def current_training_results(
+def resolve_version(
     versions: Iterable[ResultVersion], *, known_before: datetime | None = None
-) -> tuple[list[Result], int]:
-    """Final outcomes as known before a time, plus the count whose current head is not FINAL."""
+) -> ResultVersion | None:
+    """The current version of one fixture's chain (``None`` when there is none or it is quarantined)."""
+    return classify_chain(versions, known_before=known_before)[0]
+
+
+def current_training_results_counted(
+    versions: Iterable[ResultVersion], *, known_before: datetime | None = None
+) -> tuple[list[Result], int, int]:
+    """Final outcomes as known before a time, the count whose current head is not FINAL, and the
+    count of fixtures quarantined because their current head looks available before kickoff."""
     by_fixture: dict[str, list[ResultVersion]] = defaultdict(list)
     for version in versions:
         by_fixture[version.fixture_id].append(version)
     training: list[Result] = []
     non_final = 0
+    quarantined = 0
     for fixture_id in sorted(by_fixture):
-        head = resolve_version(by_fixture[fixture_id], known_before=known_before)
+        head, is_quarantined = classify_chain(by_fixture[fixture_id], known_before=known_before)
+        if is_quarantined:
+            quarantined += 1
+            continue
         if head is None:
             continue
         if head.status != "FINAL" or head.actual_outcome not in OUTCOMES:
@@ -111,7 +132,44 @@ def current_training_results(
                 available_at=head.available_at,
             )
         )
+    return training, non_final, quarantined
+
+
+def current_training_results(
+    versions: Iterable[ResultVersion], *, known_before: datetime | None = None
+) -> tuple[list[Result], int]:
+    """Final outcomes as known before a time, plus the count whose current head is not FINAL."""
+    training, non_final, _quarantined = current_training_results_counted(versions, known_before=known_before)
     return training, non_final
+
+
+def chain_integrity(versions: Iterable[ResultVersion]) -> dict[str, int]:
+    """Counts only (no ids, no names): how consistent the stored result chains are.
+
+    ``orphan_links`` and ``multi_head_fixtures`` are corruption and must be zero; ``quarantined_heads``
+    are fixtures whose current result looks available before kickoff (handled, but worth seeing).
+    """
+    by_fixture: dict[str, list[ResultVersion]] = defaultdict(list)
+    for version in versions:
+        by_fixture[version.fixture_id].append(version)
+    rows = sum(len(items) for items in by_fixture.values())
+    orphans = multi = quarantined = 0
+    for items in by_fixture.values():
+        ids = {item.result_id for item in items}
+        orphans += sum(1 for item in items if item.supersedes_id and item.supersedes_id not in ids)
+        superseded = {item.supersedes_id for item in items if item.supersedes_id}
+        heads = [item for item in items if item.result_id not in superseded]
+        if len(heads) > 1:
+            multi += 1
+        elif len(heads) == 1 and heads[0].available_at < heads[0].kickoff_at:
+            quarantined += 1
+    return {
+        "rows": rows,
+        "fixtures": len(by_fixture),
+        "quarantined_heads": quarantined,
+        "orphan_links": orphans,
+        "multi_head_fixtures": multi,
+    }
 
 
 def _identity(record: PredictionRecord) -> tuple[str, str, str, str, str]:
@@ -617,8 +675,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.export_dir is not None:
             export_jsonl(cohort, args.export_dir)
     except SupabaseStoreError as error:
-        print(f"PRORACLE stopped: {error.error_code}", file=sys.stderr)
-        return 3
+        print(f"PRORACLE stopped: {error.stop_label}", file=sys.stderr)
+        return error.exit_code
     except (OSError, ValueError) as error:
         print(f"retrospective error: {error}", file=sys.stderr)
         return 2
