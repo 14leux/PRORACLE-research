@@ -260,6 +260,8 @@ def run_self_hosted(
 
     training = store.training_results()
     summary["quarantined_result_fixtures"] = store.quarantined_result_fixtures  # fixtures with no current result (IMP-072)
+    summary["fixture_reopen_skipped"] = store.fixture_reopen_skipped  # counts, never ids (IMP-071, IMP-072)
+    summary["kickoff_moves_held"] = store.kickoff_moves_held
     predicted_at = clock().astimezone(timezone.utc)
     # Both identities use the same prediction time, so they are compared at the same run.
     rating_state = _rating_state(store, predicted_at, summary)

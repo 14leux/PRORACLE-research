@@ -159,6 +159,8 @@ class SupabaseRESTStore:
         self._max_pages = max_pages
         self._max_retries = max_retries
         self.fixture_reopen_skipped = 0  # source tried to reopen a COMPLETED fixture; left as it is (IMP-071)
+        self.kickoff_moves_held = 0  # source moved a kickoff past a stored result; fixture left as it is (IMP-072)
+        self._fixture_held = False  # set by _save_fixture: this sync was held, so no result may be appended
         self.quarantined_result_fixtures = 0  # fixtures with no current result because it looks available before kickoff (IMP-072); the largest count seen in one read
         self._sleep = sleeper
 
@@ -246,6 +248,7 @@ class SupabaseRESTStore:
         return value
 
     def _save_fixture(self, match: BSDMatch) -> UUID:
+        self._fixture_held = False
         existing_value, _ = self._request(
             "GET",
             "fixtures",
@@ -268,6 +271,14 @@ class SupabaseRESTStore:
                 # the kickoff would make its stored result look known before kickoff, so the fixture stays as
                 # it is and the case is counted (IMP-071).
                 self.fixture_reopen_skipped += 1
+                self._fixture_held = True
+                return fixture_id
+            if self._kickoff_move_would_hide_a_result(fixture_id, existing[0], match):
+                # The same harm by another route: a later kickoff than a stored result's availability, whatever
+                # the stored status. The fixture stays as it is; nothing is guessed, and the case is counted so
+                # an operator can review it privately (DECISION 261).
+                self.kickoff_moves_held += 1
+                self._fixture_held = True
                 return fixture_id
             self._request(
                 "PATCH",
@@ -312,8 +323,34 @@ class SupabaseRESTStore:
                 raise
             return UUID(str(retry_rows[0]["id"]))
 
+    def _kickoff_move_would_hide_a_result(
+        self, fixture_id: UUID, stored: Mapping[str, Any], match: BSDMatch
+    ) -> bool:
+        """True when this sync would move the kickoff later than a result stored for the fixture.
+
+        Reads results only when a LATER kickoff is seen, so an unchanged or earlier kickoff costs nothing.
+        """
+        if match.kickoff_at <= _parse_time(stored.get("kickoff_at"), "kickoff_at"):
+            return False
+        value, _ = self._request(
+            "GET",
+            "results",
+            query=(
+                ("select", "source_retrieved_at,observed_at"),
+                ("fixture_id", f"eq.{fixture_id}"),
+            ),
+        )
+        for row in self._rows(value):
+            available = _parse_time(row.get("source_retrieved_at") or row.get("observed_at"), "available_at")
+            if available < match.kickoff_at:
+                return True
+        return False
+
     def ingest_match(self, match: BSDMatch, observed_at: datetime) -> tuple[UUID, bool]:
         fixture_id = self._save_fixture(match)
+        if self._fixture_held:
+            # The source's view of this event contradicts what is stored; add no result until it is reviewed.
+            return fixture_id, False
         outcome = match.actual_outcome
         if outcome is None:
             return fixture_id, False

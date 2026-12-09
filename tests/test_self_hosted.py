@@ -27,6 +27,8 @@ class FakeBSD:
 
 class FakeStore:
     quarantined_result_fixtures = 0
+    fixture_reopen_skipped = 0
+    kickoff_moves_held = 0
 
     def __init__(self, training: list[Result]):
         self.training = training

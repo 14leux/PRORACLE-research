@@ -315,6 +315,8 @@ class FakeBSD:
 
 class FakeRunStore(FakeTicketStore):
     quarantined_result_fixtures = 0
+    fixture_reopen_skipped = 0
+    kickoff_moves_held = 0
 
     def __init__(self, *, result_added=True, fail_scores=False, ticket_pool=None):
         super().__init__(ticket_pool or [])
@@ -710,17 +712,17 @@ class AdapterReadTests(unittest.TestCase):
 
         cases = {
             ("COMPLETED", False): (1, 1),  # source says upcoming again: no PATCH, counted
-            ("COMPLETED", True): (2, 0),  # still finished: kickoff or status update goes through
-            ("SCHEDULED", False): (2, 0),  # a normal reschedule goes through
+            ("COMPLETED", True): (3, 0),  # still finished, no stored result: the move goes through (one results read first)
+            ("SCHEDULED", False): (3, 0),  # a normal reschedule goes through (one results read first)
         }
         for (stored, finished), (requests, skipped) in cases.items():
-            rec = Recorder(existing(stored))
+            rec = Recorder(existing(stored), page([]), Response())
             s = store()
             with patch("proracle.supabase_adapter.urlopen", rec):
                 s._save_fixture(bsd_match(1, "2030-02-01T18:00:00Z", finished=finished))
             self.assertEqual((len(rec.requests), s.fixture_reopen_skipped), (requests, skipped), (stored, finished))
-            if requests == 2:
-                self.assertEqual(rec.requests[1].get_method(), "PATCH")
+            if requests == 3:
+                self.assertEqual(rec.requests[2].get_method(), "PATCH")
 
     def test_the_luck_snapshot_store_methods_read_the_newest_digest_and_insert_one_row(self) -> None:
         digest = "a" * 64
