@@ -512,11 +512,10 @@ order by f.kickoff_at, f.home_team, player;</pre>
        p.pick, p.pick = r.actual_outcome as right_pick
 from proracle.ticket_arm_picks p
 join proracle.fixtures f on f.id = p.fixture_id
-join proracle.results r on r.fixture_id = p.fixture_id and r.status = 'FINAL'
-  and not exists (select 1 from proracle.results s where s.supersedes_result_id = r.id)
+join proracle.current_results r on r.fixture_id = p.fixture_id
 order by f.kickoff_at desc, f.home_team, player
 limit 200;</pre>
-    <div class="see">The raw material behind the scoreboard. Sort or filter it to spot patterns (for example only the rows where <code>player</code> starts with B).</div>
+    <div class="see">The raw material behind the scoreboard. Sort or filter it to spot patterns (for example only the rows where <code>player</code> starts with B). <code>current_results</code> holds one result per match: the latest correction, and only if it was known after kickoff. A match whose latest result looks known before kickoff has no row here, and an older result never stands in for it.</div>
   </div>
 
   <div class="sql" data-sql>
