@@ -21,7 +21,7 @@ from proracle.rating import RatingResult
 from proracle.retrospective import (
     ResultVersion,
     StoredPrediction,
-    current_training_results,
+    current_training_results_counted,
 )
 from proracle.ticket import Candidate, DrawCounts, Ticket
 
@@ -53,15 +53,37 @@ _IGNORE_DUPLICATES = "resolution=ignore-duplicates,return=minimal"
 class SupabaseStoreError(Exception):
     """Safe database failure with no URL, key, response body, or raw exception text."""
 
+    kind = "database"
+
     def __init__(self, *, http_status: int | None = None):
         self.error_code = "PERSISTENCE_FAILED"
         self.retryable = http_status is None or http_status >= 500
         self.http_status = http_status
         super().__init__(self.error_code)
 
+    @property
+    def stop_label(self) -> str:
+        """The fixed text an entry point prints to stderr; names the class of failure, never a value."""
+        return self.error_code if self.kind == "database" else f"{self.error_code} kind={self.kind}"
 
-class ImpossibleResultRow(SupabaseStoreError):
-    """A stored result that looks available before its fixture's kickoff (usually the fixture was moved later)."""
+    @property
+    def exit_code(self) -> int:
+        """3 = the database could not be read or written; 5 = it answered but its data failed a check."""
+        return 3 if self.kind == "database" else 5
+
+
+class StoredDataInconsistent(SupabaseStoreError):
+    """The database answered, but what it holds failed a consistency check (a data problem, not an outage).
+
+    Never retryable: asking again returns the same rows. ``error_code`` stays PERSISTENCE_FAILED so the
+    failure-event contract is unchanged; ``kind`` lets entry points say which class of failure it was.
+    """
+
+    kind = "data"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.retryable = False
 
 
 def _utc_text(value: datetime) -> str:
@@ -137,7 +159,9 @@ class SupabaseRESTStore:
         self._max_pages = max_pages
         self._max_retries = max_retries
         self.fixture_reopen_skipped = 0  # source tried to reopen a COMPLETED fixture; left as it is (IMP-071)
-        self.skipped_result_rows = 0  # results left out because they look available before kickoff (IMP-071)
+        self.kickoff_moves_held = 0  # source moved a kickoff past a stored result; fixture left as it is (IMP-072)
+        self._fixture_held = False  # set by _save_fixture: this sync was held, so no result may be appended
+        self.quarantined_result_fixtures = 0  # fixtures with no current result because it looks available before kickoff (IMP-072); the largest count seen in one read
         self._sleep = sleeper
 
     # Only requests that are safe to repeat are retried. GET reads; PATCH sets the same
@@ -224,6 +248,7 @@ class SupabaseRESTStore:
         return value
 
     def _save_fixture(self, match: BSDMatch) -> UUID:
+        self._fixture_held = False
         existing_value, _ = self._request(
             "GET",
             "fixtures",
@@ -246,6 +271,14 @@ class SupabaseRESTStore:
                 # the kickoff would make its stored result look known before kickoff, so the fixture stays as
                 # it is and the case is counted (IMP-071).
                 self.fixture_reopen_skipped += 1
+                self._fixture_held = True
+                return fixture_id
+            if self._kickoff_move_would_hide_a_result(fixture_id, existing[0], match):
+                # The same harm by another route: a later kickoff than a stored result's availability, whatever
+                # the stored status. The fixture stays as it is; nothing is guessed, and the case is counted so
+                # an operator can review it privately (DECISION 261).
+                self.kickoff_moves_held += 1
+                self._fixture_held = True
                 return fixture_id
             self._request(
                 "PATCH",
@@ -290,8 +323,34 @@ class SupabaseRESTStore:
                 raise
             return UUID(str(retry_rows[0]["id"]))
 
+    def _kickoff_move_would_hide_a_result(
+        self, fixture_id: UUID, stored: Mapping[str, Any], match: BSDMatch
+    ) -> bool:
+        """True when this sync would move the kickoff later than a result stored for the fixture.
+
+        Reads results only when a LATER kickoff is seen, so an unchanged or earlier kickoff costs nothing.
+        """
+        if match.kickoff_at <= _parse_time(stored.get("kickoff_at"), "kickoff_at"):
+            return False
+        value, _ = self._request(
+            "GET",
+            "results",
+            query=(
+                ("select", "source_retrieved_at,observed_at"),
+                ("fixture_id", f"eq.{fixture_id}"),
+            ),
+        )
+        for row in self._rows(value):
+            available = _parse_time(row.get("source_retrieved_at") or row.get("observed_at"), "available_at")
+            if available < match.kickoff_at:
+                return True
+        return False
+
     def ingest_match(self, match: BSDMatch, observed_at: datetime) -> tuple[UUID, bool]:
         fixture_id = self._save_fixture(match)
+        if self._fixture_held:
+            # The source's view of this event contradicts what is stored; add no result until it is reviewed.
+            return fixture_id, False
         outcome = match.actual_outcome
         if outcome is None:
             return fixture_id, False
@@ -383,6 +442,7 @@ class SupabaseRESTStore:
 
     @staticmethod
     def _result_version(row: Mapping[str, Any]) -> ResultVersion:
+        """One stored row as a version. Whether it counts is decided on the chain, never here."""
         fixture = row.get("fixture")
         fixture_id = row.get("fixture_id")
         outcome = row.get("actual_outcome")
@@ -395,13 +455,14 @@ class SupabaseRESTStore:
             or (outcome is not None and outcome not in {"HOME_WIN", "DRAW", "AWAY_WIN"})
             or (supersedes is not None and not isinstance(supersedes, str))
         ):
-            raise SupabaseStoreError()
-        kickoff_at = _parse_time(fixture.get("kickoff_at"), "kickoff_at")
-        available_at = _parse_time(
-            row.get("source_retrieved_at") or row.get("observed_at"), "available_at"
-        )
-        if available_at < kickoff_at:
-            raise ImpossibleResultRow()
+            raise StoredDataInconsistent()
+        try:
+            kickoff_at = _parse_time(fixture.get("kickoff_at"), "kickoff_at")
+            available_at = _parse_time(
+                row.get("source_retrieved_at") or row.get("observed_at"), "available_at"
+            )
+        except SupabaseStoreError:
+            raise StoredDataInconsistent() from None
         return ResultVersion(
             result_id=row["id"],
             fixture_id=fixture_id,
@@ -412,19 +473,23 @@ class SupabaseRESTStore:
             available_at=available_at,
         )
 
-    def _usable_versions(self, rows: Sequence[Mapping[str, Any]]) -> list[ResultVersion]:
-        """Result versions for the rows, leaving out (and counting) any that look available before kickoff.
+    def _versions(self, rows: Sequence[Mapping[str, Any]]) -> list[ResultVersion]:
+        """Every row as a version: none is dropped, so every correction link stays intact."""
+        return [self._result_version(row) for row in rows]
 
-        One such row used to stop every run that reads all results (IMP-071). It is skipped, never guessed
-        at; `skipped_result_rows` carries the count and no name or id is printed.
+    def _resolve_current(self, versions: Sequence[ResultVersion]) -> tuple[list[Result], int]:
+        """Current FINAL results from all versions, counting fixtures left without one.
+
+        A fixture whose current result looks available before kickoff has no current result (it is
+        counted in ``quarantined_result_fixtures``, never replaced by an older version). A genuinely
+        inconsistent chain (a fork, a missing link) is a data error, not a database outage.
         """
-        versions: list[ResultVersion] = []
-        for row in rows:
-            try:
-                versions.append(self._result_version(row))
-            except ImpossibleResultRow:
-                self.skipped_result_rows += 1
-        return versions
+        try:
+            training, non_final, quarantined = current_training_results_counted(versions)
+        except ValueError:
+            raise StoredDataInconsistent() from None
+        self.quarantined_result_fixtures = max(self.quarantined_result_fixtures, quarantined)
+        return training, non_final
 
     def result_versions(self) -> list[ResultVersion]:
         """Read every result version, whatever its status, so supersession stays intact."""
@@ -438,7 +503,7 @@ class SupabaseRESTStore:
                 ("order", "id.asc"),
             ),
         )
-        return self._usable_versions(rows)
+        return self._versions(rows)
 
     def rating_results(self) -> list[RatingResult]:
         """Current FINAL results with their fixture's team labels, for the rating model.
@@ -459,22 +524,15 @@ class SupabaseRESTStore:
         versions: list[ResultVersion] = []
         teams: dict[str, tuple[str, str]] = {}
         for row in rows:
-            try:
-                version = self._result_version(row)
-            except ImpossibleResultRow:
-                self.skipped_result_rows += 1
-                continue
+            version = self._result_version(row)
             fixture = row["fixture"]
             home, away = fixture.get("home_team"), fixture.get("away_team")
             if not isinstance(home, str) or not isinstance(away, str):
-                raise SupabaseStoreError()
+                raise StoredDataInconsistent()
             if teams.setdefault(version.fixture_id, (home, away)) != (home, away):
-                raise SupabaseStoreError()
+                raise StoredDataInconsistent()
             versions.append(version)
-        try:
-            current, _non_final = current_training_results(versions)
-        except ValueError:
-            raise SupabaseStoreError() from None
+        current, _non_final = self._resolve_current(versions)
         return [
             RatingResult(
                 fixture_id=item.fixture_id,
@@ -490,7 +548,7 @@ class SupabaseRESTStore:
     def training_results(self) -> list[Result]:
         # Resolve corrections across all statuses first: a later VOID/CANCELLED version
         # must remove the earlier FINAL label rather than leave it current.
-        training, _non_final = current_training_results(self.result_versions())
+        training, _non_final = self._resolve_current(self.result_versions())
         return training
 
     def stored_predictions(self) -> list[StoredPrediction]:
@@ -738,11 +796,8 @@ class SupabaseRESTStore:
                     ("order", "id.asc"),
                 ),
             )
-            versions.extend(self._usable_versions(rows))
-        try:
-            current, _non_final = current_training_results(versions)
-        except ValueError:
-            raise SupabaseStoreError() from None
+            versions.extend(self._versions(rows))
+        current, _non_final = self._resolve_current(versions)
         return {item.fixture_id: (item.actual_outcome, item.available_at) for item in current}
 
     def stored_scores(self, fixture_ids: Sequence[str]) -> dict[str, tuple[int, int]]:
@@ -1019,18 +1074,11 @@ class SupabaseRESTStore:
         versions: list[ResultVersion] = []
         competition_of: dict[str, str] = {}
         for row in rows:
-            try:
-                versions.append(self._result_version(row))
-            except ImpossibleResultRow:
-                self.skipped_result_rows += 1
-                continue
+            versions.append(self._result_version(row))
             competition = row["fixture"].get("competition_id")
             if isinstance(competition, str):
                 competition_of[str(row["fixture_id"])] = competition
-        try:
-            current, _non_final = current_training_results(versions)
-        except ValueError:
-            raise SupabaseStoreError() from None
+        current, _non_final = self._resolve_current(versions)
         counts: dict[str, list[int]] = {}
         total = draws = 0
         for item in current:

@@ -43,6 +43,7 @@ jobs:
           python-version: "3.11"
 
       - name: Freeze arms A, B and C and reply on Telegram (standard library only)
+        id: freeze
         env:
           INTAKE_ID: ${{ github.event.inputs.intake_id }}
           PRORACLE_DB_SCHEMA: proracle
@@ -51,7 +52,12 @@ jobs:
           SUPABASE_API_KEY: ${{ secrets.SUPABASE_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python -m proracle.ticket_mode --intake-id "$INTAKE_ID"
+        run: |
+          code=0
+          python -m proracle.ticket_mode --intake-id "$INTAKE_ID" || code=$?
+          # Exit code 5 = the database answered but its data failed a consistency check (not an outage).
+          if [ "$code" -eq 5 ]; then echo "failure_kind=data check" >> "$GITHUB_OUTPUT"; fi
+          exit "$code"
 
       - name: Notify failure
         if: failure()
@@ -59,8 +65,9 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FAILURE_KIND: ${{ steps.freeze.outputs.failure_kind }}
         run: |
           curl --silent --show-error --max-time 20 \
             "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
-            --data-urlencode "text=PRORACLE FAILURE - ticket intake. Run: ${RUN_URL}" > /dev/null
+            --data-urlencode "text=PRORACLE FAILURE - ticket intake${FAILURE_KIND:+ (${FAILURE_KIND})}. Run: ${RUN_URL}" > /dev/null

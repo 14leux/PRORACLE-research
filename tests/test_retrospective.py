@@ -121,15 +121,16 @@ class ResultChainTests(unittest.TestCase):
         self.assertEqual(training, [])
         self.assertEqual(non_final, 1)
 
-    def test_branching_chain_and_pre_kickoff_availability_are_rejected(self) -> None:
+    def test_branching_chain_is_rejected_and_pre_kickoff_availability_is_quarantined(self) -> None:
         first = version(1, kickoff_at=at(0), available_at=at(0, 3))
         branch_a = version(1, kickoff_at=at(0), available_at=at(1), result_number=2, supersedes=1)
         branch_b = version(1, kickoff_at=at(0), available_at=at(2), result_number=3, supersedes=1)
         with self.assertRaisesRegex(ValueError, "ambiguous"):
             resolve_version([first, branch_a, branch_b])
+        # A lone result that looks available before kickoff has no current result; it is quarantined,
+        # not fatal (DECISION 260, IMP-072). tests/test_result_chains.py covers the chain shapes.
         early = version(1, kickoff_at=at(0), available_at=at(0) - timedelta(hours=1))
-        with self.assertRaisesRegex(ValueError, "before kickoff"):
-            resolve_version([early])
+        self.assertIsNone(resolve_version([early]))
 
 
 class CohortTests(unittest.TestCase):

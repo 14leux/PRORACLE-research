@@ -314,6 +314,10 @@ class FakeBSD:
 
 
 class FakeRunStore(FakeTicketStore):
+    quarantined_result_fixtures = 0
+    fixture_reopen_skipped = 0
+    kickoff_moves_held = 0
+
     def __init__(self, *, result_added=True, fail_scores=False, ticket_pool=None):
         super().__init__(ticket_pool or [])
         self.result_added, self.fail_scores = result_added, fail_scores
@@ -677,18 +681,18 @@ class AdapterReadTests(unittest.TestCase):
             result("r3", "fc", "2030-01-01T18:00:00Z", "HOME_WIN"),
         ]
 
-    def test_a_result_that_looks_available_before_kickoff_is_skipped_and_counted_not_fatal(self) -> None:
+    def test_a_result_that_looks_available_before_kickoff_is_quarantined_and_counted_not_fatal(self) -> None:
         rows = self._moved_fixture_rows()
         calls = {
-            "draw_counts": lambda s: (s.draw_counts().total, s.skipped_result_rows),
-            "current_results": lambda s: (sorted(s.current_results(["fa", "fb", "fc"])), s.skipped_result_rows),
-            "result_versions": lambda s: (len(s.result_versions()), s.skipped_result_rows),
-            "rating_results": lambda s: (len(s.rating_results()), s.skipped_result_rows),
+            "draw_counts": lambda s: (s.draw_counts().total, s.quarantined_result_fixtures),
+            "current_results": lambda s: (sorted(s.current_results(["fa", "fb", "fc"])), s.quarantined_result_fixtures),
+            "result_versions": lambda s: (len(s.result_versions()), s.quarantined_result_fixtures),
+            "rating_results": lambda s: (len(s.rating_results()), s.quarantined_result_fixtures),
         }
         expected = {
             "draw_counts": (2, 1),
             "current_results": (["fa", "fc"], 1),
-            "result_versions": (2, 1),
+            "result_versions": (3, 0),  # every row is kept; the count is set where chains are resolved
             "rating_results": (2, 1),
         }
         for name, call in calls.items():
@@ -708,17 +712,17 @@ class AdapterReadTests(unittest.TestCase):
 
         cases = {
             ("COMPLETED", False): (1, 1),  # source says upcoming again: no PATCH, counted
-            ("COMPLETED", True): (2, 0),  # still finished: kickoff or status update goes through
-            ("SCHEDULED", False): (2, 0),  # a normal reschedule goes through
+            ("COMPLETED", True): (3, 0),  # still finished, no stored result: the move goes through (one results read first)
+            ("SCHEDULED", False): (3, 0),  # a normal reschedule goes through (one results read first)
         }
         for (stored, finished), (requests, skipped) in cases.items():
-            rec = Recorder(existing(stored))
+            rec = Recorder(existing(stored), page([]), Response())
             s = store()
             with patch("proracle.supabase_adapter.urlopen", rec):
                 s._save_fixture(bsd_match(1, "2030-02-01T18:00:00Z", finished=finished))
             self.assertEqual((len(rec.requests), s.fixture_reopen_skipped), (requests, skipped), (stored, finished))
-            if requests == 2:
-                self.assertEqual(rec.requests[1].get_method(), "PATCH")
+            if requests == 3:
+                self.assertEqual(rec.requests[2].get_method(), "PATCH")
 
     def test_the_luck_snapshot_store_methods_read_the_newest_digest_and_insert_one_row(self) -> None:
         digest = "a" * 64

@@ -137,8 +137,8 @@ def _main(argv: list[str] | None, env: Mapping[str, str] | None) -> int:
         )
         counts = run_snapshot(store, dry_run=args.dry_run)
     except SupabaseStoreError as error:
-        print(f"PRORACLE luck snapshot stopped: {error.error_code}", file=sys.stderr)
-        return 3
+        print(f"PRORACLE luck snapshot stopped: {error.stop_label}", file=sys.stderr)
+        return error.exit_code
     mode = "dry-run" if args.dry_run else "real"
     print(f"PRORACLE luck snapshot complete ({mode}): " + " ".join(f"{k}={v}" for k, v in counts.items()))
     return 0
