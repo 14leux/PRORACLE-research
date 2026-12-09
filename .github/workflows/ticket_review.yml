@@ -74,6 +74,7 @@ jobs:
           "$@"
 
       - name: Store the luck snapshot for the bot (counts only; never stops a review)
+        id: luck
         # Runs after the reviews on every scheduled run and every hand run, even a dry-run review: it sends
         # nothing and only appends one small summary row when the numbers changed. A failure here cannot fail the
         # job (continue-on-error), and no Telegram secret is given to it.
@@ -86,6 +87,12 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.PRORACLE_RUNTIME_JWT }}
           SUPABASE_API_KEY: ${{ secrets.SUPABASE_API_KEY }}
         run: python -m proracle.luck_snapshot
+
+      - name: Mark a failed luck snapshot on the run page (no Telegram: it runs every 30 minutes)
+        if: ${{ !cancelled() && steps.luck.outcome == 'failure' }}
+        run: |
+          echo "::warning title=Luck snapshot::The luck snapshot step failed in this run; the bot keeps showing the last stored snapshot."
+          echo "Luck snapshot step failed in this run (see its log for the stop label)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Notify failure
         if: failure()

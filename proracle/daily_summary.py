@@ -182,23 +182,44 @@ def _scored(row: dict, outcome: str) -> tuple[bool, float]:
     return pick == outcome, -math.log(max(probs[outcome], PROB_FLOOR))
 
 
-def _final_outcomes(results: list) -> dict:
-    """fixture_id -> actual outcome, ignoring a result that another result supersedes."""
+def _final_outcomes(results: list, kickoffs: dict | None = None) -> dict:
+    """fixture_id -> actual outcome, by the same rule as the stored-results classifier (DECISION 260).
+
+    The current result is the single version nothing supersedes; it counts only when it is FINAL and,
+    if kickoffs are given, became available (source_retrieved_at, else observed_at) at or after kickoff.
+    A fixture with two heads, or a head that fails any test, has no outcome: never an older version.
+    """
     superseded = {r.get("supersedes_result_id") for r in results if r.get("supersedes_result_id")}
-    return {
-        r["fixture_id"]: r["actual_outcome"]
-        for r in results
-        if r.get("id") not in superseded and r.get("actual_outcome") in OUTCOMES
-    }
+    heads: dict = {}
+    for r in results:
+        if r.get("id") not in superseded:
+            heads.setdefault(r.get("fixture_id"), []).append(r)
+    out: dict = {}
+    for fixture_id, found in heads.items():
+        if len(found) != 1:
+            continue
+        r = found[0]
+        if r.get("status", "FINAL") != "FINAL" or r.get("actual_outcome") not in OUTCOMES:
+            continue
+        if kickoffs is not None:
+            try:
+                kickoff = _parse_ts(kickoffs[fixture_id])
+                available = _parse_ts(r.get("source_retrieved_at") or r["observed_at"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if available < kickoff:
+                continue
+        out[fixture_id] = r["actual_outcome"]
+    return out
 
 
-def quality_stats(predictions: list, results: list, now: datetime) -> dict:
+def quality_stats(predictions: list, results: list, now: datetime, kickoffs: dict | None = None) -> dict:
     """Score settled fixtures. Pure: rows in, aggregates out; no I/O and no wall clock.
 
     Only the earliest prediction per (fixture, model) made BEFORE kickoff counts, so a later
     cycle can never leak into the score. A result that another result supersedes is ignored.
     """
-    outcome_by_fixture = _final_outcomes(results)
+    outcome_by_fixture = _final_outcomes(results, kickoffs)
     first: dict = {}
     for p in predictions:
         try:
@@ -239,7 +260,7 @@ def quality_stats(predictions: list, results: list, now: datetime) -> dict:
     return windows
 
 
-def scoreboard_stats(predictions: list, results: list, now: datetime) -> dict:
+def scoreboard_stats(predictions: list, results: list, now: datetime, kickoffs: dict | None = None) -> dict:
     """Top-5 daily picks scoreboard. Pure: rows in, aggregates out; no I/O and no wall clock.
 
     For each COMPLETE UTC day in the window (today is excluded), take the rating model's earliest
@@ -249,7 +270,7 @@ def scoreboard_stats(predictions: list, results: list, now: datetime) -> dict:
     results, so fixtures not settled yet stay in the ranking and are counted as unsettled.
     A calibration report card: stated probability against how often the pick was right.
     """
-    outcome_by_fixture = _final_outcomes(results)
+    outcome_by_fixture = _final_outcomes(results, kickoffs)
     first: dict = {}
     for p in predictions:
         try:
@@ -301,7 +322,7 @@ def scoreboard_stats(predictions: list, results: list, now: datetime) -> dict:
     return windows
 
 
-def read_quality_inputs(reader: Reader, now: datetime) -> tuple[list, list]:
+def read_quality_inputs(reader: Reader, now: datetime) -> tuple[list, list, dict]:
     """Rows shared by the quality block and the scoreboard (raises SummaryError on a failed read).
 
     The read reaches one day further back than the longest window so the scoreboard's oldest day
@@ -322,26 +343,35 @@ def read_quality_inputs(reader: Reader, now: datetime) -> tuple[list, list]:
     )
     results = reader.rows(
         "results",
-        "id,fixture_id,actual_outcome,supersedes_result_id",
+        "id,fixture_id,status,actual_outcome,supersedes_result_id,observed_at,source_retrieved_at",
         {
-            "status": "eq.FINAL",
-            "finalized_at": f"gte.{iso(now - timedelta(days=since + 1))}",
+            # every status is read: a VOID correction must supersede the FINAL it replaces
+            "observed_at": f"gte.{iso(now - timedelta(days=since + 1))}",
             "order": "id.asc",
         },
     )
-    return predictions, results
+    fixtures = reader.rows(
+        "fixtures",
+        "id,kickoff_at",
+        {
+            "and": f"(kickoff_at.gte.{iso(now - timedelta(days=since))},kickoff_at.lt.{iso(now)})",
+            "order": "id.asc",
+        },
+    )
+    kickoffs = {f["id"]: f["kickoff_at"] for f in fixtures if "id" in f and "kickoff_at" in f}
+    return predictions, results, kickoffs
 
 
 def collect_quality_blocks(reader: Reader, now: datetime) -> tuple[dict, dict]:
     """(quality, scoreboard) from ONE read. A failure here must never stop the rest of the
     summary: both blocks then report the same short error."""
     try:
-        predictions, results = read_quality_inputs(reader, now)
+        predictions, results, kickoffs = read_quality_inputs(reader, now)
     except SummaryError as exc:
         return {"error": str(exc)}, {"error": str(exc)}
     return (
-        {"windows": quality_stats(predictions, results, now)},
-        {"windows": scoreboard_stats(predictions, results, now)},
+        {"windows": quality_stats(predictions, results, now, kickoffs)},
+        {"windows": scoreboard_stats(predictions, results, now, kickoffs)},
     )
 
 
