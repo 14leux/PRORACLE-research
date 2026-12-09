@@ -533,5 +533,44 @@ class ScoreboardTests(unittest.TestCase):
         self.assertIn("windows", got["quality"])
 
 
+class CurrentResultRuleTests(unittest.TestCase):
+    """The summary uses the same current-result rule as the stored-results classifier (DECISION 260)."""
+
+    K = {"f1": "2026-10-16T12:00:00+00:00"}
+
+    def row(self, rid, outcome="HOME_WIN", status="FINAL", sup=None, seen="2026-10-16T14:00:00+00:00", fixture="f1"):
+        return {"id": rid, "fixture_id": fixture, "status": status, "actual_outcome": outcome,
+                "supersedes_result_id": sup, "observed_at": seen, "source_retrieved_at": None}
+
+    def test_head_counts_when_available_after_kickoff(self):
+        self.assertEqual(pds._final_outcomes([self.row("r1")], self.K), {"f1": "HOME_WIN"})
+
+    def test_head_available_before_kickoff_counts_nothing(self):
+        self.assertEqual(pds._final_outcomes([self.row("r1", seen="2026-10-16T11:00:00+00:00")], self.K), {})
+
+    def test_quarantined_head_never_falls_back_to_predecessor(self):
+        rows = [self.row("r1"), self.row("r2", "DRAW", sup="r1", seen="2026-10-16T11:00:00+00:00")]
+        self.assertEqual(pds._final_outcomes(rows, self.K), {})
+
+    def test_void_correction_removes_the_final(self):
+        rows = [self.row("r1"), self.row("r2", None, status="VOID", sup="r1")]
+        self.assertEqual(pds._final_outcomes(rows, self.K), {})
+
+    def test_two_heads_count_nothing(self):
+        self.assertEqual(pds._final_outcomes([self.row("r1"), self.row("r2", "DRAW")], self.K), {})
+
+    def test_unknown_kickoff_counts_nothing(self):
+        self.assertEqual(pds._final_outcomes([self.row("r1")], {}), {})
+
+    def test_correction_chain_uses_the_head(self):
+        rows = [self.row("r1"), self.row("r2", "DRAW", sup="r1")]
+        self.assertEqual(pds._final_outcomes(rows, self.K), {"f1": "DRAW"})
+
+    def test_source_retrieved_at_wins_over_observed_at(self):
+        r = self.row("r1", seen="2026-10-16T14:00:00+00:00")
+        r["source_retrieved_at"] = "2026-10-16T11:00:00+00:00"
+        self.assertEqual(pds._final_outcomes([r], self.K), {})
+
+
 if __name__ == "__main__":
     unittest.main()
