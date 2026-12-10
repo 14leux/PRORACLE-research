@@ -212,9 +212,12 @@ begin
     if pg_temp.w(p) <> 'EXISTS' then raise exception 'check 4 failed: second call is not EXISTS'; end if;
     if (select count(*) from proracle.experiment_entry_picks) <> 20 then raise exception 'check 4 failed: EXISTS changed rows'; end if;
     -- an existing slate is EXISTS even when the switch is OFF by now
-    insert into proracle.experiment_switch_log (changed_at, state, note) values (clock_timestamp(), 'OFF', 'verify later');
-    if pg_temp.w(p) <> 'EXISTS' then raise exception 'check 4 failed: EXISTS after the switch went OFF'; end if;
-    delete from proracle.experiment_switch_log where note = 'verify later';
+    begin
+        insert into proracle.experiment_switch_log (changed_at, state, note) values (clock_timestamp(), 'OFF', 'verify later');
+        if pg_temp.w(p) <> 'EXISTS' then raise exception 'check 4 failed: EXISTS after the switch went OFF'; end if;
+        raise exception 'undo' using errcode = 'ZZ999';  -- the log is append-only, so undo with a subtransaction
+    exception when sqlstate 'ZZ999' then null;
+    end;
 
     -- 5. A fault in the middle leaves nothing; the retry creates exactly one slate.
     perform pg_temp.mk(5, 10, base + interval '3 hours');
@@ -338,6 +341,28 @@ begin
     exception when check_violation then failed := true; end;
     if not failed then raise exception 'check 13 failed: a slate written with the switch OFF was accepted'; end if;
 
+    -- 15. An eligible slate needs every leg OK; a null status is refused for the stated reason; the switch log is append-only;
+    --     the later of two uploads of one slate, written first because the earlier ticket's write failed, is still eligible
+    --     (a ticket frozen while ON is owed a write, so it is not a repeat of "a slate frozen before activation").
+    perform pg_temp.mk(21, 10, base + interval '24 hours');
+    p := pg_temp.payload(21, 10, base + interval '24 hours');
+    perform pg_temp.refused('check 15 (an eligible slate with a leg that is not OK)', jsonb_set(p, '{legs,0,leg_status}', '"UNMAPPED"'), '22023', 'every leg OK');
+    perform pg_temp.refused('check 15 (a null status)', jsonb_set(p, '{slate,eligibility_status}', 'null'::jsonb), '22023', 'the slate needs');
+    failed := false;
+    begin update proracle.experiment_switch_log set note = 'edited'; exception when insufficient_privilege then failed := true; end;
+    if not failed then raise exception 'check 15 failed: the switch log was updated'; end if;
+    failed := false;
+    begin delete from proracle.experiment_switch_log; exception when insufficient_privilege then failed := true; end;
+    if not failed then raise exception 'check 15 failed: the switch log was deleted from'; end if;
+    perform pg_temp.mk(22, 10, base + interval '25 hours');             -- frozen ON, its experiment write "failed"
+    perform pg_temp.mk(23, 10, base + interval '26 hours', 22);          -- a later upload of the same fixtures
+    if pg_temp.w(pg_temp.payload(23, 10, base + interval '26 hours', 22)) <> 'CREATED' then raise exception 'check 15 failed: later upload'; end if;
+    select s.eligibility_status into rec from proracle.experiment_slates s where s.ticket_id = pg_temp.tid(23);
+    if rec.eligibility_status <> 'ELIGIBLE' then raise exception 'check 15 failed: a later upload written first is %', rec.eligibility_status; end if;
+    if pg_temp.w(pg_temp.payload(22, 10, base + interval '25 hours')) <> 'CREATED' then raise exception 'check 15 failed: retried earlier ticket'; end if;
+    select s.eligibility_status, s.eligibility_reason into rec from proracle.experiment_slates s where s.ticket_id = pg_temp.tid(22);
+    if rec.eligibility_status <> 'REPEAT' then raise exception 'check 15 failed: the retried earlier ticket is % (one eligible slate per printed slate)', rec.eligibility_status; end if;
+
     -- 14. The runtime role can call the function and read the switch, and cannot write the switch or change a row.
     perform pg_temp.mk(18, 10, base + interval '23 hours');
     p := pg_temp.payload(18, 10, base + interval '23 hours');
@@ -356,7 +381,7 @@ begin
     execute 'reset role';
     if answer <> 'CREATED' then raise exception 'check 14 failed: the runtime role got %', answer; end if;
     select count(*) into n from proracle.experiment_slates where eligibility_status = 'ELIGIBLE';
-    if n <> 5 then raise exception 'check 14 failed: expected 5 eligible slates (tickets 4, 5, 11, 12, 18), got %', n; end if;
+    if n <> 6 then raise exception 'check 14 failed: expected 6 eligible slates (tickets 4, 5, 11, 12, 23, 18), got %', n; end if;
     raise notice 'verify_experiment_freeze: all checks passed';
 end
 $verify$;

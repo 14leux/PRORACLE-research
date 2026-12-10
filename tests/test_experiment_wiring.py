@@ -391,7 +391,7 @@ class TicketModeWiring(unittest.TestCase):
         env = {"SUPABASE_URL": "https://p.example", "SUPABASE_SERVICE_KEY": "k"}
         err = io.StringIO()
         with patch.object(tm, "run_ticket_mode", return_value={"ticket_created": 1, "experiment_errors": 1}), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            code = tm.main(["--intake-id", "64761e32-6ff1-4b40-83ee-24ba4bfa8762", "--no-reply"], env=env)
+            code = tm.main(["--intake-id", "00000000-0000-4000-8000-00000000cc01", "--no-reply"], env=env)
         self.assertEqual(code, 4)
         self.assertIn("experiment rows could not be written", err.getvalue())
 
@@ -404,7 +404,7 @@ class TicketModeWiring(unittest.TestCase):
             return {"ticket_created": 0}
 
         with patch.object(tm, "run_ticket_mode", side_effect=capture), contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(tm.main(["--intake-id", "64761e32-6ff1-4b40-83ee-24ba4bfa8762", "--no-reply"], env=env), 0)
+            self.assertEqual(tm.main(["--intake-id", "00000000-0000-4000-8000-00000000cc01", "--no-reply"], env=env), 0)
         self.assertTrue(seen["flag"])
         self.assertFalse(store(False).experiment_freeze)
 
@@ -414,7 +414,7 @@ class MigrationContract(unittest.TestCase):
         for name in ("write_experiment(p_slate jsonb, p_legs jsonb, p_entries jsonb, p_picks jsonb)", "experiment_switch_state(p_at timestamptz)"):
             self.assertIn(f"create or replace function proracle.{name}", MIGRATION)
         self.assertEqual(MIGRATION.count("security invoker"), 2)
-        self.assertEqual(MIGRATION.count("set search_path = pg_catalog, pg_temp"), 2)
+        self.assertEqual(MIGRATION.count("set search_path = pg_catalog, pg_temp"), 3)
         self.assertNotIn("security definer", MIGRATION.lower())
         self.assertIn("grant execute on function proracle.write_experiment(jsonb, jsonb, jsonb, jsonb) to proracle_runtime, service_role;", MIGRATION)
         self.assertIn("revoke all on function proracle.write_experiment(jsonb, jsonb, jsonb, jsonb) from public, anon, authenticated;", MIGRATION)
@@ -459,7 +459,7 @@ class MigrationContract(unittest.TestCase):
             self.assertIn(f"'{table}'", ROLLBACK, table)  # and the data-loss guard names it
         self.assertIn("drop function if exists proracle.write_experiment(jsonb, jsonb, jsonb, jsonb);", ROLLBACK)
         self.assertIn("drop function if exists proracle.experiment_switch_state(timestamptz);", ROLLBACK)
-        self.assertEqual(len(re.findall(r"^drop ", ROLLBACK, flags=re.M)), 8)
+        self.assertEqual(len(re.findall(r"^drop ", ROLLBACK, flags=re.M)), 9)
         self.assertIn("rollback refused", ROLLBACK)
         self.assertIn("allow_data_loss", ROLLBACK)
         # drop order: children before parents
@@ -475,7 +475,7 @@ class MigrationContract(unittest.TestCase):
             "shared_fixtures", "set local role proracle_runtime", "rollback;",
         ):
             self.assertIn(fragment, VERIFY, fragment)
-        self.assertEqual(len(re.findall(r"-- \d+\.", VERIFY)), 14)
+        self.assertEqual(len(re.findall(r"-- \d+\.", VERIFY)), 15)
         # each refusal is checked for its reason and for leaving no rows behind
         self.assertIn("failed for the wrong reason", VERIFY)
         self.assertIn("left rows behind", VERIFY)
@@ -543,11 +543,20 @@ class OddsPolicy(unittest.TestCase):
         self.assertNotRegex(record + contributing, r"(?i)\b(stake|profit|return on)\b.*\b(proves|shows|guarantee)")
 
 
+class ReviewFixes(unittest.TestCase):
+    def test_the_migration_refuses_what_the_review_found(self) -> None:
+        self.assertIn("an eligible slate needs every leg OK", MIGRATION)
+        self.assertIn("v_status is null or", MIGRATION)
+        self.assertIn("experiment_switch_log_append_only", MIGRATION)
+        self.assertIn("proracle.experiment_switch_state(t2.frozen_at) <> 'ON'", MIGRATION)
+
+
 class NoRealData(unittest.TestCase):
     def test_the_test_fixtures_hold_no_real_names_or_ids(self) -> None:
-        text = (Path(__file__).parent / "test_longticket_freeze.py").read_text(encoding="utf-8")
-        for token in ("27fa8ce0", "f93430ed", "cc3ca24b", "28b3e3af", "57651b7f", "ac182e19"):
-            self.assertNotIn(token, text)
+        for name in ("test_longticket_freeze.py", "test_experiment_wiring.py"):
+            text = (Path(__file__).parent / name).read_text(encoding="utf-8")
+            for found in re.findall(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", text):
+                self.assertTrue(found.startswith("00000000-0000-4000-8000-"), f"{name}: only synthetic ids are allowed, found {found}")
 
 
 if __name__ == "__main__":

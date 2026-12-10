@@ -38,6 +38,7 @@ $guard$;
 
 drop function if exists proracle.write_experiment(jsonb, jsonb, jsonb, jsonb);
 drop function if exists proracle.experiment_switch_state(timestamptz);
+drop function if exists proracle.experiment_switch_log_immutable();
 drop table if exists proracle.experiment_entry_picks;
 drop table if exists proracle.experiment_entries;
 drop table if exists proracle.experiment_slate_legs;

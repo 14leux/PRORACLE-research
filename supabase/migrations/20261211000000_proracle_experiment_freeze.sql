@@ -187,9 +187,14 @@ declare
     v_entry record;
 begin
     if v_ticket is null or v_intake is null or v_design is null or v_dedup is null or v_alias is null
-       or v_status not in ('ELIGIBLE', 'INELIGIBLE') or v_original is null then
+       or v_status is null or v_status not in ('ELIGIBLE', 'INELIGIBLE') or v_original is null then
         raise exception 'write_experiment: the slate needs ticket_id, intake_id, design_version, keys, a status and an original count'
             using errcode = '22023';
+    end if;
+    if v_status = 'ELIGIBLE' and exists (
+        select 1 from jsonb_array_elements(coalesce(p_legs, '[]'::jsonb)) g where g ->> 'leg_status' is distinct from 'OK'
+    ) then
+        raise exception 'write_experiment: an eligible slate needs every leg OK' using errcode = '22023';
     end if;
 
     select t.frozen_at, t.ticket_kind, t.intake_id into v_t_frozen, v_t_kind, v_t_intake
@@ -252,6 +257,7 @@ begin
         select 1 from proracle.tickets t2
          where t2.ticket_kind = 'SCREENSHOT' and t2.id <> v_ticket
            and (t2.frozen_at < v_t_frozen or (t2.frozen_at = v_t_frozen and t2.id < v_ticket))
+           and proracle.experiment_switch_state(t2.frozen_at) <> 'ON'  -- one frozen while ON is still owed a write
            and not exists (select 1 from proracle.experiment_slates s2 where s2.ticket_id = t2.id and s2.design_version = v_design)
            and (select string_agg('f:' || f.fixture_id::text, ';' order by ('f:' || f.fixture_id::text) collate "C")
                   from proracle.ticket_fixtures f where f.ticket_id = t2.id) = v_dedup
@@ -430,5 +436,15 @@ revoke all on function proracle.write_experiment(jsonb, jsonb, jsonb, jsonb) fro
 revoke all on function proracle.experiment_switch_state(timestamptz) from public, anon, authenticated;
 grant execute on function proracle.write_experiment(jsonb, jsonb, jsonb, jsonb) to proracle_runtime, service_role;
 grant execute on function proracle.experiment_switch_state(timestamptz) to proracle_runtime, service_role;
+
+create or replace function proracle.experiment_switch_log_immutable() returns trigger
+language plpgsql set search_path = pg_catalog, pg_temp as $$
+begin
+    raise exception 'experiment_switch_log is append-only' using errcode = '42501';
+end $$;
+drop trigger if exists experiment_switch_log_append_only on proracle.experiment_switch_log;
+create trigger experiment_switch_log_append_only before update or delete on proracle.experiment_switch_log
+    for each row execute function proracle.experiment_switch_log_immutable();
+revoke all on function proracle.experiment_switch_log_immutable() from public, anon, authenticated;
 
 notify pgrst, 'reload schema';

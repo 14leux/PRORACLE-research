@@ -56,3 +56,10 @@ If the migration has not been applied the freeze reports `experiment_not_deploye
 - Apply `supabase/migrations/20261211000000_proracle_experiment_freeze.sql`.
 - Check with `supabase/tests/verify_experiment_freeze.sql` (rolled back, run on a disposable database).
 - Roll back with `supabase/tests/rollback_experiment_freeze.sql`. It refuses if any experiment table holds rows unless you pass `-v allow_data_loss=1`. It leaves the ticket tables untouched.
+
+## Known limits
+
+- **Write order decides repeats.** If two uploads of one printed slate both froze while the switch was ON and the later one is written first (the earlier one's freeze failed), the later one is the eligible slate and the earlier one, when retried, is stored as a repeat. One eligible slate per printed slate either way. Activation is likewise the first eligible slate written.
+- **The runtime key can write the experiment tables directly.** `write_experiment` runs as the caller, like `write_ticket`, so a holder of the runtime key could insert rows without going through it. Keep that key private. The function is the only writer in the code, and the database owner is trusted with the switch.
+- **The switch log is append-only** (a trigger refuses update and delete), but its `changed_at` is set by the writer. Insert ON rows with the current time and never back-date them.
+- A ticket frozen while ON whose freeze never ran is not found by any scheduled sweep yet. Re-dispatch the intake (see Recovery).
