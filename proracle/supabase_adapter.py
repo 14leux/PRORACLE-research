@@ -25,10 +25,12 @@ from proracle.longticket import (
     PredictionSnapshot,
     ReadRow,
 )
+from proracle.longticket_score import EntryInput, LegResult, ScoredPick, SlateInput
 from proracle.rating import RatingResult
 from proracle.retrospective import (
     ResultVersion,
     StoredPrediction,
+    classify_chain,
     current_training_results_counted,
 )
 from proracle.ticket import Candidate, DrawCounts, Ticket
@@ -58,10 +60,14 @@ _TABLES = frozenset(
         "experiment_slate_legs",
         "experiment_entries",
         "experiment_entry_picks",
+        # Settlement of those slates (migration 20261212000000): insert-only, written by
+        # proracle.write_experiment_settlement; the claim table is written before a per-slate message is sent.
+        "experiment_settlements",
+        "experiment_slate_messages",
     }
 )
 # Database functions the adapter may call (migrations 20261210000000 and 20261211000000). Anything else is refused.
-_FUNCTIONS = frozenset({"write_ticket", "write_experiment"})
+_FUNCTIONS = frozenset({"write_ticket", "write_experiment", "write_experiment_settlement"})
 _CANDIDATE_FIXTURE = "fixture:fixtures!predictions_fixture_id_fkey(competition_id,competition_name,status)"
 # Insert, and quietly keep the row that is already there when the key already exists.
 _IGNORE_DUPLICATES = "resolution=ignore-duplicates,return=minimal"
@@ -1349,6 +1355,176 @@ class SupabaseRESTStore:
         if outcome not in ("CREATED", "EXISTS", "SWITCH_OFF"):
             raise SupabaseStoreError()
         return str(outcome)
+
+    # --- settlement of the experiment slates (migration 20261212000000) --------------------------------------
+
+    def experiment_slates_to_settle(self) -> list[Mapping[str, Any]] | None:
+        """Every eligible slate with its latest settlement revision and whether its message was claimed.
+
+        None when the settlement tables are not there yet. Nothing is filtered out by status here: the caller
+        decides, and counts what it leaves."""
+        try:
+            slates = self._fetch_all(
+                "experiment_slates",
+                (
+                    ("select", "id,ticket_id,design_version,original_count,frozen_at"),
+                    ("eligibility_status", "eq.ELIGIBLE"),
+                    ("order", "frozen_at.asc,id.asc"),
+                ),
+            )
+            settlements = self._fetch_all(
+                "experiment_settlements",
+                (("select", "id,slate_id,revision,status,result_key,reason"), ("order", "slate_id.asc,revision.asc")),
+            )
+            claims = self._fetch_all("experiment_slate_messages", (("select", "slate_id"), ("order", "slate_id.asc")))
+        except SupabaseStoreError as error:
+            if error.http_status == 404:
+                return None
+            raise
+        latest: dict[str, Mapping[str, Any]] = {}
+        for row in settlements:
+            latest[str(row["slate_id"])] = row  # ascending revision: the last one wins
+        claimed = {str(row["slate_id"]) for row in claims}
+        out: list[Mapping[str, Any]] = []
+        for slate in slates:
+            slate_id = str(slate["id"])
+            row = latest.get(slate_id)
+            out.append(
+                {
+                    **slate,
+                    "latest_settlement_id": None if row is None else row["id"],
+                    "latest_status": None if row is None else row["status"],
+                    "latest_result_key": None if row is None else row["result_key"],
+                    "latest_reason": None if row is None else row.get("reason"),
+                    "latest_revision": 0 if row is None else int(row["revision"]),
+                    "message_claimed": slate_id in claimed,
+                }
+            )
+        return out
+
+    def experiment_scoring_input(self, slate_id: str) -> tuple[SlateInput, datetime]:
+        """The stored entries of a slate as scoring input, and its last printed kickoff."""
+        legs = self._fetch_all(
+            "experiment_slate_legs",
+            (("select", "position,fixture_id,printed_kickoff_at"), ("slate_id", f"eq.{slate_id}"), ("order", "position.asc")),
+        )
+        entries = self._fetch_all(
+            "experiment_entries", (("select", "id,entry,changes_made"), ("slate_id", f"eq.{slate_id}"), ("order", "entry.asc"))
+        )
+        by_name: dict[str, EntryInput] = {}
+        for entry in entries:
+            rows = self._fetch_all(
+                "experiment_entry_picks",
+                (
+                    ("select", "position,fixture_id,pick,a_pick,changed,in_eligible_set,underdog_side"),
+                    ("entry_id", f"eq.{entry['id']}"),
+                    ("order", "position.asc"),
+                ),
+            )
+            picks = tuple(
+                ScoredPick(
+                    int(r["position"]), str(r["fixture_id"]), str(r["pick"]), str(r["a_pick"]),
+                    bool(r["changed"]), bool(r["in_eligible_set"]), r.get("underdog_side"),
+                )
+                for r in rows
+            )
+            by_name[str(entry["entry"])] = EntryInput(str(entry["entry"]), picks, int(entry["changes_made"]))
+        if set(by_name) != {"DRAWS", "UNDERDOGS"} or not legs:
+            raise StoredDataInconsistent()
+        draws = by_name["DRAWS"]
+        original = EntryInput(
+            "ORIGINAL", tuple(ScoredPick(p.position, p.fixture_id, p.a_pick, p.a_pick, False, False, None) for p in draws.picks), 0
+        )
+        n = len(draws.picks)
+        if len(by_name["UNDERDOGS"].picks) != n or len(legs) != n:
+            raise StoredDataInconsistent()
+        if any(not row.get("printed_kickoff_at") for row in legs):
+            raise StoredDataInconsistent()  # the 14-day clock needs every printed kickoff
+        kickoffs = [_parse_time(row["printed_kickoff_at"], "printed_kickoff_at") for row in legs]
+        return SlateInput(n, original, draws, by_name["UNDERDOGS"]), max(kickoffs)
+
+    def experiment_leg_results(self, fixture_ids: Sequence[str]) -> dict[str, LegResult]:
+        """Each fixture's standing under the project's current-result chain: an accepted FINAL (with the result id
+        and the time it became known), a head that is not FINAL (with its status), a quarantined head, or nothing yet.
+        The fixture's current kickoff is included. No version is dropped before the chain is resolved."""
+        kickoffs: dict[str, datetime] = {}
+        for chunk in self._chunks(fixture_ids):
+            for row in self._fetch_all(
+                "fixtures", (("select", "id,kickoff_at"), ("id", f"in.({','.join(chunk)})"), ("order", "id.asc"))
+            ):
+                kickoffs[str(row["id"])] = _parse_time(row.get("kickoff_at"), "kickoff_at")
+        versions: list[ResultVersion] = []
+        for chunk in self._chunks(fixture_ids):
+            rows = self._fetch_all(
+                "results",
+                (
+                    ("select", f"{self._RESULT_VERSION_COLUMNS},fixture:fixtures!results_fixture_id_fkey(kickoff_at)"),
+                    ("fixture_id", f"in.({','.join(chunk)})"),
+                    ("order", "id.asc"),
+                ),
+            )
+            versions.extend(self._versions(rows))
+        by_fixture: dict[str, list[ResultVersion]] = {}
+        for version in versions:
+            by_fixture.setdefault(version.fixture_id, []).append(version)
+        out: dict[str, LegResult] = {}
+        for fixture_id in sorted(set(fixture_ids)):
+            kickoff = kickoffs.get(fixture_id)
+            chain = by_fixture.get(fixture_id)
+            if not chain:
+                out[fixture_id] = LegResult(fixture_id, "NONE", kickoff_at=kickoff)
+                continue
+            try:
+                head, quarantined = classify_chain(chain)
+            except ValueError:
+                raise StoredDataInconsistent() from None
+            if quarantined:
+                out[fixture_id] = LegResult(fixture_id, "QUARANTINED", kickoff_at=kickoff)
+            elif head is None:
+                out[fixture_id] = LegResult(fixture_id, "NONE", kickoff_at=kickoff)
+            elif head.status != "FINAL" or head.actual_outcome not in {"HOME_WIN", "DRAW", "AWAY_WIN"}:
+                out[fixture_id] = LegResult(fixture_id, "NONFINAL", result_id=head.result_id, kickoff_at=kickoff, status=head.status)
+            else:
+                out[fixture_id] = LegResult(
+                    fixture_id, "FINAL", head.actual_outcome, head.result_id, head.available_at, kickoff, "FINAL"
+                )
+        return out
+
+    def write_experiment_settlement(self, payload: Mapping[str, Any]) -> str | None:
+        """Record one settlement revision. CREATED or EXISTS; None when the function is not there yet."""
+        try:
+            outcome = self._rpc("write_experiment_settlement", {"p": dict(payload)})
+        except SupabaseStoreError as error:
+            if error.http_status == 404 and error.db_code == _NO_FUNCTION_CODE:
+                return None
+            raise
+        if outcome not in ("CREATED", "EXISTS"):
+            raise SupabaseStoreError()
+        return str(outcome)
+
+    def experiment_latest_settlement_id(self, slate_id: str) -> str | None:
+        value, _ = self._request(
+            "GET",
+            "experiment_settlements",
+            query=(("select", "id"), ("slate_id", f"eq.{slate_id}"), ("order", "revision.desc"), ("limit", "1")),
+        )
+        rows = self._rows(value)
+        return str(rows[0]["id"]) if rows else None
+
+    def claim_experiment_message(self, slate_id: str, settlement_id: str) -> bool:
+        """Claim the one per-slate message before sending it. False when the slate was already claimed."""
+        try:
+            self._request(
+                "POST",
+                "experiment_slate_messages",
+                payload={"slate_id": slate_id, "settlement_id": settlement_id},
+                prefer="return=minimal",
+            )
+        except SupabaseStoreError as error:
+            if error.http_status == 409:
+                return False
+            raise
+        return True
 
     def experiment_rows(self, ticket_id: str) -> Mapping[str, Any] | None:
         """The stored experiment rows of one ticket (slate, legs, entries, picks), for checks and reports."""

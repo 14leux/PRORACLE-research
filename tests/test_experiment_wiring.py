@@ -483,7 +483,9 @@ class MigrationContract(unittest.TestCase):
 
     def test_the_migration_is_the_last_one_and_additive_by_name(self) -> None:
         names = sorted(p.name for p in (ROOT / "supabase" / "migrations").glob("*.sql"))
-        self.assertEqual(names[-1], "20261211000000_proracle_experiment_freeze.sql")
+        self.assertIn("20261211000000_proracle_experiment_freeze.sql", names)
+        # the freeze migration stays the one before the settlement migration (Goal 4); nothing else sits between them
+        self.assertEqual(names[-2:], ["20261211000000_proracle_experiment_freeze.sql", "20261212000000_proracle_experiment_settlement.sql"])
 
 
 class OddsPolicy(unittest.TestCase):

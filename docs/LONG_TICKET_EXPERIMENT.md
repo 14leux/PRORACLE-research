@@ -51,6 +51,32 @@ The first eligible slate written records the activation. An eligible slate froze
 
 If the migration has not been applied the freeze reports `experiment_not_deployed` and does nothing. Apply the migration first, then deploy the code.
 
+## Scoring and the per-slate message
+
+Frozen entries are scored against the current accepted results. Nothing here changes a pick.
+
+- **Cutoff.** With N picks the cutoff is T = N - 4: at most four wrong qualifies. Tiers: perfect, one, two, three, four wrong (the first prize tier), and five wrong is reported as one short.
+- **Results.** Only the current result of each fixture counts, resolved by the same chain as the rest of PRORACLE (a correction replaces the version it supersedes; a result that looks known before kickoff is quarantined and does not count).
+- **Settled** when every leg has an accepted final result. The settlement is stamped with when the last result was first known. A later correction is a new revision of the same slate; the slate is never counted twice and its message is not sent again.
+- **Pending states** (outside every denominator): the slate shows secured (cutoff reached, final tier pending), out of contention (cannot reach the cutoff, results pending) or still alive.
+- **Excluded for good:** a leg cancelled, void or abandoned; a kickoff moved to or before the freeze; or no full settlement 14 days after the last printed kickoff. An excluded slate is never re-admitted.
+- **Extra qualification.** The portfolio qualified and the original did not. One alternative gets credit 1; if both qualify each gets 1/2. A slate adds to the total once.
+- **Random control.** The chance that the same number of random edits (same pools, same size) would have qualified, computed exactly by counting, not by simulation. If the original already qualifies the chance is 1; if no allowed edits could reach the cutoff it is 0. Blind luck (each pick right with probability 1/3) is descriptive only.
+- **No p-value or total is computed or shown before the evaluation date.**
+
+The message is one short note per slate, sent after the existing ticket review, for example:
+
+```
+8 Dec · 15 fixtures · Final
+3 picks short of the first prize tier. Needed 11/15. Best entry scored 8/15, with 7 wrong.
+Draws 8 · Underdogs 6 · Original 5.
+All 3 draw changes helped. Underdog changes: 1 helped, 0 hurt, 2 no effect. The original needed 6 correct changes to qualify, beyond the three this design allows.
+```
+
+The claim row is written before the send, so a rerun cannot send it twice; if a send fails after the claim the run stops with exit code 4 and the message is not repeated. A scoring failure never blocks the existing review. The weekly summary block is not part of this step.
+
+Apply `supabase/migrations/20261212000000_proracle_experiment_settlement.sql` (check with `supabase/tests/verify_experiment_settlement.sql` on a disposable database; roll back with `supabase/tests/rollback_experiment_settlement.sql`, which refuses if rows exist unless `-v allow_data_loss=1`). Until it is applied the review reports `experiment_not_deployed` and does nothing.
+
 ## Applying and rolling back
 
 - Apply `supabase/migrations/20261211000000_proracle_experiment_freeze.sql`.
