@@ -283,7 +283,9 @@ def run_daily_ticket(store: TicketStore, now: datetime) -> dict[str, int]:
         if ticket is None:
             summary["ticket_skipped"] = 1
             return summary
-        store.append_ticket(ticket)
+        if store.append_ticket(ticket) == "EXISTS":  # a concurrent run wrote it first
+            summary["ticket_exists"] = 1
+            return summary
     except Exception:  # noqa: BLE001 -- isolation boundary: a ticket must never block a prediction run
         summary["ticket_errors"] = 1
         return summary

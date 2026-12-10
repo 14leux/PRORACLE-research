@@ -289,7 +289,9 @@ def run_ticket_mode(
         if reply:
             reply("Nothing was frozen: no matched fixture is left that has a rating prediction and has not kicked off.")
         return summary
-    store.append_ticket(result.ticket)
+    if store.append_ticket(result.ticket) == "EXISTS":  # a concurrent run wrote it first
+        summary["ticket_exists"] = 1
+        return summary
     summary["ticket_created"] = 1
     if reply:
         reply(format_reply(result))
@@ -322,7 +324,8 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
 
     try:
         store = SupabaseRESTStore(
-            url, key, schema=env.get("PRORACLE_DB_SCHEMA", "proracle"), api_key=env.get("SUPABASE_API_KEY") or None
+            url, key, schema=env.get("PRORACLE_DB_SCHEMA", "proracle"), api_key=env.get("SUPABASE_API_KEY") or None,
+            atomic_ticket_write=True,
         )
         summary = run_ticket_mode(store, args.intake_id, datetime.now(timezone.utc), reply)
     except TicketModeError as error:

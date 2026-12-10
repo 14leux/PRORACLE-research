@@ -45,9 +45,31 @@ _TABLES = frozenset(
         "luck_snapshots",  # migration 20261206000000: the runtime role can read and insert (append-only snapshots)
     }
 )
+# Database functions the adapter may call (migration 20261210000000). Anything else is refused.
+_FUNCTIONS = frozenset({"write_ticket"})
 _CANDIDATE_FIXTURE = "fixture:fixtures!predictions_fixture_id_fkey(competition_id,competition_name,status)"
 # Insert, and quietly keep the row that is already there when the key already exists.
 _IGNORE_DUPLICATES = "resolution=ignore-duplicates,return=minimal"
+
+
+_DB_CODE = re.compile(r"[0-9A-Z]{5}|PGRST[0-9]{3}")
+
+
+def _function_error_code(table: str, raw: bytes) -> str | None:
+    """The error code of a failed database-function call, and nothing else from the body."""
+    if not table.startswith("rpc/"):
+        return None
+    try:
+        code = json.loads(raw).get("code")
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return code if isinstance(code, str) and _DB_CODE.fullmatch(code) else None
+
+
+# write_ticket raises this code for a ticket left incomplete by an earlier partial write (the old path).
+_STRANDED_CODE = "PR001"
+# PostgREST's code for "no such function": the migration has not been applied yet.
+_NO_FUNCTION_CODE = "PGRST202"
 
 
 class SupabaseStoreError(Exception):
@@ -55,8 +77,10 @@ class SupabaseStoreError(Exception):
 
     kind = "database"
 
-    def __init__(self, *, http_status: int | None = None):
+    def __init__(self, *, http_status: int | None = None, db_code: str | None = None):
         self.error_code = "PERSISTENCE_FAILED"
+        # Only a fixed-format code (SQLSTATE or PGRST###) read from a database-function error; never text.
+        self.db_code = db_code
         self.retryable = http_status is None or http_status >= 500
         self.http_status = http_status
         super().__init__(self.error_code)
@@ -118,6 +142,7 @@ class SupabaseRESTStore:
         max_retries: int = 3,
         api_key: str | None = None,
         sleeper: Callable[[float], None] = time.sleep,
+        atomic_ticket_write: bool = False,
     ) -> None:
         parsed = urlsplit(project_url.strip() if isinstance(project_url, str) else "")
         local_host = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
@@ -158,6 +183,10 @@ class SupabaseRESTStore:
         self._page_size = page_size
         self._max_pages = max_pages
         self._max_retries = max_retries
+        # True: write a ticket with the database function write_ticket (one transaction) and count a ticket as
+        # present only when it is complete (IMP-117). If the function is absent (migration not applied) the old
+        # three-request path is used. False (the default): the old behaviour, unchanged.
+        self._atomic_ticket_write = atomic_ticket_write
         self.fixture_reopen_skipped = 0  # source tried to reopen a COMPLETED fixture; left as it is (IMP-071)
         self.kickoff_moves_held = 0  # source moved a kickoff past a stored result; fixture left as it is (IMP-072)
         self._fixture_held = False  # set by _save_fixture: this sync was held, so no result may be appended
@@ -192,7 +221,7 @@ class SupabaseRESTStore:
         prefer: str | None = None,
         item_range: tuple[int, int] | None = None,
     ) -> tuple[Any, Mapping[str, str]]:
-        if table not in _TABLES:
+        if table not in _TABLES and not (table.startswith("rpc/") and table[4:] in _FUNCTIONS):
             raise ValueError("unsupported PRORACLE table")
         query_string = urlencode(query)
         url = f"{self._base_url}/rest/v1/{table}"
@@ -227,8 +256,8 @@ class SupabaseRESTStore:
                 response_headers = response.headers
         except HTTPError as error:
             # The body and URL are deliberately discarded; neither enters logs or exceptions.
-            error.read()
-            raise SupabaseStoreError(http_status=error.code) from None
+            raw = error.read()
+            raise SupabaseStoreError(http_status=error.code, db_code=_function_error_code(table, raw)) from None
         except (URLError, OSError, TimeoutError):
             raise SupabaseStoreError() from None
         if status < 200 or status >= 300:
@@ -240,6 +269,43 @@ class SupabaseRESTStore:
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise SupabaseStoreError(http_status=status) from None
         return result, response_headers
+
+    def _rpc(self, name: str, payload: Mapping[str, object]) -> Any:
+        """Call one allowed database function. A POST, so it is not retried here; write_ticket is idempotent."""
+        if name not in _FUNCTIONS:
+            raise ValueError("unsupported PRORACLE function")
+        value, _ = self._request("POST", f"rpc/{name}", payload=payload)
+        return value
+
+    def _ticket_complete(self, ticket_id: str, fixture_count: int) -> bool:
+        """Every fixture stored and arms A and C each holding one pick per fixture. Arm B is not required to
+        match: a league-scoped rule writes fewer arm B rows by design."""
+        fixtures, _ = self._request(
+            "GET", "ticket_fixtures", query=(("select", "fixture_id"), ("ticket_id", f"eq.{ticket_id}"))
+        )
+        if len(self._rows(fixtures)) != fixture_count:
+            return False
+        picks, _ = self._request(
+            "GET",
+            "ticket_arm_picks",
+            query=(("select", "arm,fixture_id"), ("ticket_id", f"eq.{ticket_id}"), ("arm", "in.(A,C)")),
+        )
+        rows = self._rows(picks)
+        return all(
+            len({str(row["fixture_id"]) for row in rows if row.get("arm") == arm}) == fixture_count
+            and sum(1 for row in rows if row.get("arm") == arm) == fixture_count
+            for arm in ("A", "C")
+        )
+
+    def _complete_head(self, value: object) -> bool:
+        heads = self._rows(value)
+        if not heads:
+            return False
+        if not self._atomic_ticket_write:
+            return True  # the old rule: the head row alone
+        head = heads[0]
+        count = head.get("fixture_count")
+        return isinstance(count, int) and self._ticket_complete(str(head["id"]), count)
 
     @staticmethod
     def _rows(value: object) -> list[Mapping[str, Any]]:
@@ -927,13 +993,13 @@ class SupabaseRESTStore:
             "GET",
             "tickets",
             query=(
-                ("select", "id"),
+                ("select", "id,fixture_count"),
                 ("ticket_date", f"eq.{ticket_date.isoformat()}"),
                 ("ticket_kind", "eq.SIMULATED"),
                 ("design_version", f"eq.{design_version}"),
             ),
         )
-        return bool(self._rows(value))
+        return self._complete_head(value)
 
     def ticket_pool(self, after: datetime, until: datetime, model_name: str) -> list[Candidate]:
         """Scheduled fixtures kicking off in (after, until) with their earliest prediction by one model."""
@@ -1046,9 +1112,9 @@ class SupabaseRESTStore:
 
     def screenshot_ticket_exists(self, intake_id: str) -> bool:
         value, _ = self._request(
-            "GET", "tickets", query=(("select", "id"), ("intake_id", f"eq.{intake_id}"))
+            "GET", "tickets", query=(("select", "id,fixture_count"), ("intake_id", f"eq.{intake_id}"))
         )
-        return bool(self._rows(value))
+        return self._complete_head(value)
 
     def active_rules(self) -> list[Mapping[str, Any]]:
         """Every rule set in force for arm B (the intake_active_rules view), oldest version first."""
@@ -1096,12 +1162,14 @@ class SupabaseRESTStore:
             draws=draws,
         )
 
-    def append_ticket(self, ticket: Ticket) -> None:
-        """Write a ticket, its fixtures and its arm picks (three requests, in that order).
+    def append_ticket(self, ticket: Ticket) -> str | None:
+        """Write a ticket, its fixtures and its arm picks; returns EXISTS when the function found it already
+        complete, CREATED when it wrote it, None on the old path.
 
-        The requests are not one transaction. If a later one fails, the ticket row stays with fewer
-        ticket_fixtures rows than its fixture_count; such a ticket is incomplete and is ignored
-        when arms are scored. The ticket id is fixed by the date, so a rerun cannot create a second.
+        With atomic_ticket_write, one database function does all three inserts in one transaction (all or
+        nothing), and a missing function (PGRST202, migration not applied) falls back to the old path below. The old path is three
+        requests, not one transaction: if a later one fails, the ticket row stays with fewer ticket_fixtures
+        rows than its fixture_count; such a ticket is incomplete and is ignored when arms are scored.
         """
         frozen = _utc_text(ticket.frozen_at)
         has_arm_b = any(p.arm == "B" for p in ticket.picks)
@@ -1123,14 +1191,48 @@ class SupabaseRESTStore:
             # Needs the ticket-and-slate migration; set together (the database requires both or neither).
             head["last_kickoff_at"] = _utc_text(ticket.last_kickoff_at)
             head["review_due_at"] = _utc_text(ticket.review_due_at)
+        fixture_rows = [
+            {"ticket_id": ticket.ticket_id, "fixture_id": fixture_id, "position": position}
+            for position, fixture_id in enumerate(ticket.fixtures, start=1)
+        ]
+        if self._atomic_ticket_write:
+            # One transaction: all three inserts or none. Every pick row carries the same keys (Lesson 182),
+            # so arms A and C have a null adjustment. A 404 means the function is not there yet.
+            try:
+                outcome = self._rpc(
+                    "write_ticket",
+                    {
+                        "p_ticket": head,
+                        "p_fixtures": fixture_rows,
+                        "p_picks": [
+                            {
+                                "fixture_id": pick.fixture_id,
+                                "arm": pick.arm,
+                                "arm_version": pick.arm_version,
+                                "pick": pick.pick,
+                                "forced": pick.forced,
+                                "score": None if pick.score is None else round(pick.score, 10),
+                                "source_prediction_id": pick.source_prediction_id,
+                                "kickoff_at": _utc_text(pick.kickoff_at),
+                                "frozen_at": frozen,
+                                "adjustment": pick.adjustment,
+                            }
+                            for pick in ticket.picks
+                        ],
+                    },
+                )
+                return "EXISTS" if outcome == "EXISTS" else "CREATED"
+            except SupabaseStoreError as error:
+                if error.db_code == _STRANDED_CODE:
+                    # The database answered: this ticket is half-written. A data problem, not an outage.
+                    raise StoredDataInconsistent() from None
+                if not (error.http_status == 404 and error.db_code == _NO_FUNCTION_CODE):
+                    raise
         self._request("POST", "tickets", payload=head, prefer="return=minimal")
         self._request(
             "POST",
             "ticket_fixtures",
-            payload=[
-                {"ticket_id": ticket.ticket_id, "fixture_id": fixture_id, "position": position}
-                for position, fixture_id in enumerate(ticket.fixtures, start=1)
-            ],
+            payload=fixture_rows,
             prefer="return=minimal",
         )
         self._request(

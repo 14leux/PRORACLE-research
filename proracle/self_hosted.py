@@ -185,6 +185,7 @@ def run_self_hosted(
             service_key,
             schema=os.environ.get("PRORACLE_DB_SCHEMA", "proracle"),
             api_key=os.environ.get("SUPABASE_API_KEY") or None,
+            atomic_ticket_write=True,
         )
 
     capture = _switch_on(CAPTURE_SCORES_SWITCH)
