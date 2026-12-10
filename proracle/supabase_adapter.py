@@ -17,6 +17,14 @@ from uuid import UUID, uuid4
 from proracle.bsd import BSDMatch
 from proracle.contracts import PredictionFailureEvent, PredictionRecord, parse_prediction_record
 from proracle.evaluate import Result
+from proracle.longticket import (
+    ArmARow,
+    FreezeSource,
+    IntakeRead,
+    PersistedTicket,
+    PredictionSnapshot,
+    ReadRow,
+)
 from proracle.rating import RatingResult
 from proracle.retrospective import (
     ResultVersion,
@@ -43,10 +51,17 @@ _TABLES = frozenset(
         "intake_active_rules",  # migration 20261128000000 (several rules at once)
         "ticket_reviews",  # migration 20261129000000: the runtime role can read and insert (one review per ticket)
         "luck_snapshots",  # migration 20261206000000: the runtime role can read and insert (append-only snapshots)
+        # Long-ticket experiment (migration 20261211000000). The runtime role can read the kill switch and
+        # cannot write it; the other tables are append-only and written only by proracle.write_experiment.
+        "experiment_switch_log",
+        "experiment_slates",
+        "experiment_slate_legs",
+        "experiment_entries",
+        "experiment_entry_picks",
     }
 )
-# Database functions the adapter may call (migration 20261210000000). Anything else is refused.
-_FUNCTIONS = frozenset({"write_ticket"})
+# Database functions the adapter may call (migrations 20261210000000 and 20261211000000). Anything else is refused.
+_FUNCTIONS = frozenset({"write_ticket", "write_experiment"})
 _CANDIDATE_FIXTURE = "fixture:fixtures!predictions_fixture_id_fkey(competition_id,competition_name,status)"
 # Insert, and quietly keep the row that is already there when the key already exists.
 _IGNORE_DUPLICATES = "resolution=ignore-duplicates,return=minimal"
@@ -143,6 +158,7 @@ class SupabaseRESTStore:
         api_key: str | None = None,
         sleeper: Callable[[float], None] = time.sleep,
         atomic_ticket_write: bool = False,
+        experiment_freeze: bool = False,
     ) -> None:
         parsed = urlsplit(project_url.strip() if isinstance(project_url, str) else "")
         local_host = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
@@ -187,6 +203,10 @@ class SupabaseRESTStore:
         # present only when it is complete (IMP-117). If the function is absent (migration not applied) the old
         # three-request path is used. False (the default): the old behaviour, unchanged.
         self._atomic_ticket_write = atomic_ticket_write
+        # True: after a screenshot ticket is stored, also write its long-ticket experiment rows (docs/LONG_TICKET_EXPERIMENT.md).
+        # Only ticket_mode sets it. What is written is still decided by the database's kill switch, which is OFF
+        # until the operator turns it ON.
+        self.experiment_freeze = experiment_freeze
         self.fixture_reopen_skipped = 0  # source tried to reopen a COMPLETED fixture; left as it is (IMP-071)
         self.kickoff_moves_held = 0  # source moved a kickoff past a stored result; fixture left as it is (IMP-072)
         self._fixture_held = False  # set by _save_fixture: this sync was held, so no result may be appended
@@ -1161,6 +1181,199 @@ class SupabaseRESTStore:
             total=total,
             draws=draws,
         )
+
+    # --- long-ticket experiment (proracle.longticket) ----------------------------------------------
+
+    def experiment_switch_rows(self) -> list[tuple[datetime, str]] | None:
+        """The kill-switch log, oldest first, or None when the experiment migration is not applied."""
+        try:
+            rows = self._fetch_all(
+                "experiment_switch_log", (("select", "id,changed_at,state"), ("order", "changed_at.asc,id.asc"))
+            )
+        except SupabaseStoreError as error:
+            if error.http_status == 404:
+                return None
+            raise
+        out: list[tuple[datetime, str]] = []
+        for row in rows:
+            state = row.get("state")
+            if state not in ("ON", "OFF"):
+                raise SupabaseStoreError()
+            out.append((_parse_time(row.get("changed_at"), "changed_at"), str(state)))
+        return out
+
+    def experiment_ticket(self, intake_id: str) -> PersistedTicket | None:
+        """The stored ticket of an intake, as the experiment reads it, or None."""
+        value, _ = self._request(
+            "GET",
+            "tickets",
+            query=(
+                ("select", "id,ticket_kind,design_version,frozen_at,fixture_count,intake_id"),
+                ("intake_id", f"eq.{intake_id}"),
+            ),
+        )
+        rows = self._rows(value)
+        if not rows:
+            return None
+        row = rows[0]
+        count = row.get("fixture_count")
+        if not isinstance(count, int) or not all(isinstance(row.get(k), str) for k in ("id", "ticket_kind", "design_version")):
+            raise SupabaseStoreError()
+        return PersistedTicket(
+            ticket_id=str(row["id"]),
+            ticket_kind=str(row["ticket_kind"]),
+            design_version=str(row["design_version"]),
+            frozen_at=_parse_time(row.get("frozen_at"), "frozen_at"),
+            fixture_count=count,
+            intake_id=str(row["intake_id"]) if row.get("intake_id") else None,
+        )
+
+    def experiment_source(self, ticket: PersistedTicket) -> FreezeSource | None:
+        """Everything the experiment freeze is computed from, read back from the stored rows (never from now)."""
+        if ticket.intake_id is None:
+            return None
+        header, _ = self._request(
+            "GET",
+            "intake_tickets",
+            query=(("select", "id,kind,received_at,rows_read,rows_kept"), ("id", f"eq.{ticket.intake_id}")),
+        )
+        heads = self._rows(header)
+        if not heads:
+            return None
+        head = heads[0]
+        if not (isinstance(head.get("rows_read"), int) and isinstance(head.get("rows_kept"), int) and isinstance(head.get("kind"), str)):
+            raise SupabaseStoreError()
+        intake = IntakeRead(
+            intake_id=ticket.intake_id,
+            kind=str(head["kind"]),
+            received_at=_parse_time(head.get("received_at"), "received_at"),
+            rows_read=int(head["rows_read"]),
+            rows_kept=int(head["rows_kept"]),
+        )
+        rows = tuple(
+            self._read_row(row)
+            for row in self._fetch_all(
+                "intake_ticket_rows",
+                (
+                    (
+                        "select",
+                        "position,home_team,away_team,kickoff_at,home_odds,draw_odds,away_odds,matched_fixture_id,observed_at",
+                    ),
+                    ("intake_id", f"eq.{ticket.intake_id}"),
+                    ("order", "position.asc"),
+                ),
+            )
+        )
+        arm_a = tuple(
+            ArmARow(
+                fixture_id=str(row["fixture_id"]),
+                pick=str(row["pick"]),
+                source_prediction_id=str(row["source_prediction_id"]),
+                kickoff_at=_parse_time(row.get("kickoff_at"), "kickoff_at"),
+            )
+            for row in self._fetch_all(
+                "ticket_arm_picks",
+                (
+                    ("select", "fixture_id,pick,source_prediction_id,kickoff_at"),
+                    ("ticket_id", f"eq.{ticket.ticket_id}"),
+                    ("arm", "eq.A"),
+                    ("order", "fixture_id.asc"),
+                ),
+            )
+            if row.get("source_prediction_id")
+        )
+        fixture_ids = sorted({r.fixture_id for r in rows if r.fixture_id} | {a.fixture_id for a in arm_a})
+        kickoffs: dict[str, datetime] = {}
+        for chunk in self._chunks(fixture_ids):
+            for row in self._fetch_all(
+                "fixtures", (("select", "id,kickoff_at"), ("id", f"in.({','.join(chunk)})"), ("order", "id.asc"))
+            ):
+                kickoffs[str(row["id"])] = _parse_time(row.get("kickoff_at"), "kickoff_at")
+        predictions: dict[str, PredictionSnapshot] = {}
+        for chunk in self._chunks(sorted({a.source_prediction_id for a in arm_a})):
+            for row in self._fetch_all(
+                "predictions",
+                (
+                    (
+                        "select",
+                        "id,fixture_id,predicted_at,kickoff_at,home_win_probability,draw_probability,away_win_probability",
+                    ),
+                    ("id", f"in.({','.join(chunk)})"),
+                    ("order", "id.asc"),
+                ),
+            ):
+                try:
+                    predictions[str(row["id"])] = PredictionSnapshot(
+                        prediction_id=str(row["id"]),
+                        fixture_id=str(row["fixture_id"]),
+                        home=float(row["home_win_probability"]),
+                        draw=float(row["draw_probability"]),
+                        away=float(row["away_win_probability"]),
+                        predicted_at=_parse_time(row.get("predicted_at"), "predicted_at"),
+                        kickoff_at=_parse_time(row.get("kickoff_at"), "kickoff_at"),
+                    )
+                except (KeyError, TypeError, ValueError) as error:
+                    raise SupabaseStoreError() from error
+        return FreezeSource(
+            ticket=ticket, intake=intake, rows=rows, arm_a=arm_a, fixture_kickoffs=kickoffs, predictions=predictions
+        )
+
+    @staticmethod
+    def _read_row(row: Mapping[str, Any]) -> ReadRow:
+        try:
+            odds = (row.get("home_odds"), row.get("draw_odds"), row.get("away_odds"))
+            kickoff = row.get("kickoff_at")
+            return ReadRow(
+                position=int(row["position"]),
+                home_team=str(row["home_team"]),
+                away_team=str(row["away_team"]),
+                printed_kickoff=_parse_time(kickoff, "kickoff_at") if kickoff is not None else None,
+                odds=(float(odds[0]), float(odds[1]), float(odds[2])) if all(o is not None for o in odds) else None,
+                fixture_id=str(row["matched_fixture_id"]) if row.get("matched_fixture_id") else None,
+                observed_at=_parse_time(row.get("observed_at"), "observed_at"),
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise SupabaseStoreError() from error
+
+    def write_experiment(self, payload: Mapping[str, Any]) -> str | None:
+        """Write the experiment rows of one ticket in one transaction. CREATED, EXISTS or SWITCH_OFF; None when the
+        function is not there yet (PGRST202: the migration is not applied; there is no older path to fall back to)."""
+        try:
+            outcome = self._rpc("write_experiment", dict(payload))
+        except SupabaseStoreError as error:
+            if error.db_code == _STRANDED_CODE:
+                raise StoredDataInconsistent() from None
+            if error.http_status == 404 and error.db_code == _NO_FUNCTION_CODE:
+                return None
+            raise
+        if outcome not in ("CREATED", "EXISTS", "SWITCH_OFF"):
+            raise SupabaseStoreError()
+        return str(outcome)
+
+    def experiment_rows(self, ticket_id: str) -> Mapping[str, Any] | None:
+        """The stored experiment rows of one ticket (slate, legs, entries, picks), for checks and reports."""
+        value, _ = self._request(
+            "GET", "experiment_slates", query=(("select", "*"), ("ticket_id", f"eq.{ticket_id}"))
+        )
+        slates = self._rows(value)
+        if not slates:
+            return None
+        slate = slates[0]
+        legs = self._fetch_all(
+            "experiment_slate_legs", (("select", "*"), ("slate_id", f"eq.{slate['id']}"), ("order", "position.asc"))
+        )
+        entries = self._fetch_all(
+            "experiment_entries", (("select", "*"), ("slate_id", f"eq.{slate['id']}"), ("order", "entry.asc"))
+        )
+        picks: list[Mapping[str, Any]] = []
+        for entry in entries:
+            picks.extend(
+                self._fetch_all(
+                    "experiment_entry_picks",
+                    (("select", "*"), ("entry_id", f"eq.{entry['id']}"), ("order", "position.asc")),
+                )
+            )
+        return {"slate": slate, "legs": list(legs), "entries": list(entries), "picks": picks}
 
     def append_ticket(self, ticket: Ticket) -> str | None:
         """Write a ticket, its fixtures and its arm picks; returns EXISTS when the function found it already

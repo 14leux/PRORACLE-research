@@ -103,3 +103,7 @@ docker exec $container psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -f /tm
 ```
 
 `verify_p0_capture.sql` checks that the runtime role can insert into every new table but cannot update, delete or truncate any of them, that `anon` and `authenticated` see nothing, and that each constraint fires (one ticket per day, frozen before kickoff, arm rules, one score per fixture). It rolls back everything it writes. To check that applying the migration a second time changes nothing, run `supabase/tests/p0_catalog_fingerprint.sql` before and after re-running the migration file; the output must be identical.
+
+## The long-ticket experiment
+
+Screenshot tickets of 10 to 20 rows also get two frozen paper entries, Draws and Underdogs, stored in separate additive tables and switched off by default. They never change the arms above. See [LONG_TICKET_EXPERIMENT.md](LONG_TICKET_EXPERIMENT.md).

@@ -3,8 +3,10 @@
 Started by the ``ticket_intake`` workflow with one intake id. It reads the parsed rows and the
 active rule sets, computes arm A (the rating model's pick), arm C (draw-score-v1) and one arm B pick
 set per active rule (up to five); writes them append-only before every kickoff in the existing ticket
-tables; and replies on Telegram. Odds are used only by a rule's odds-disagreement basis and by the
-market comparison line in the reply, never by arm A or arm C. No stakes, no profit claims.
+tables; and replies on Telegram. Odds are used only by a rule's odds-disagreement basis, by the
+Underdogs paper entry of the long-ticket experiment and its random comparison, by the market comparison
+line in the reply and by market benchmarks (decision 0006); never by arm A, arm C or any prediction.
+No stakes, no profit claims.
 
 The same inputs always give the same ticket: ties break on the fixture id and the ticket id is
 derived from the intake id, so a rerun creates nothing a second time.
@@ -23,6 +25,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from proracle.arm_b import Rule, TicketModeError, parse_active_rules, parse_rule
+from proracle.longticket import run_experiment_freeze
 from proracle.rating import RATING_MODEL_NAME
 from proracle.ticket import (
     DRAW_ARM_VERSION,
@@ -252,6 +255,24 @@ class ShotStore:
     def append_ticket(self, ticket: Ticket) -> None: ...
 
 
+def _freeze_experiment(store: Any, intake_id: str, summary: dict[str, int]) -> None:
+    """The long-ticket experiment step, from the persisted ticket and its stored freeze time (never from now).
+
+    It runs after a ticket was written and also when the ticket already existed, so a retry that finds the ticket
+    complete but its experiment rows missing writes them. A failure here never undoes the ticket or its reply: it
+    is counted as ``experiment_errors`` so the run ends red (exit 4) instead of passing silently.
+    """
+    if not getattr(store, "experiment_freeze", False):
+        return
+    try:
+        summary.update(run_experiment_freeze(store, intake_id))
+    except Exception as error:  # noqa: BLE001 -- isolation boundary: the experiment must never undo a frozen ticket
+        summary["experiment_errors"] = 1
+        # The class of failure only, never the message (it could hold a URL or a value).
+        label = getattr(error, "stop_label", None) or type(error).__name__
+        print(f"PRORACLE experiment freeze failed: {label}", file=sys.stderr)
+
+
 def run_ticket_mode(
     store: Any, intake_id: str, now: datetime, reply: Callable[[str], None] | None = None
 ) -> dict[str, int]:
@@ -261,6 +282,7 @@ def run_ticket_mode(
     summary = {"ticket_created": 0, "ticket_exists": 0, "ticket_skipped": 0}
     if store.screenshot_ticket_exists(intake_id):
         summary["ticket_exists"] = 1
+        _freeze_experiment(store, intake_id, summary)
         return summary
     intake = store.intake_ticket(intake_id)
     if intake is None:
@@ -291,10 +313,12 @@ def run_ticket_mode(
         return summary
     if store.append_ticket(result.ticket) == "EXISTS":  # a concurrent run wrote it first
         summary["ticket_exists"] = 1
+        _freeze_experiment(store, intake_id, summary)
         return summary
     summary["ticket_created"] = 1
     if reply:
         reply(format_reply(result))
+    _freeze_experiment(store, intake_id, summary)
     return summary
 
 
@@ -325,7 +349,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
     try:
         store = SupabaseRESTStore(
             url, key, schema=env.get("PRORACLE_DB_SCHEMA", "proracle"), api_key=env.get("SUPABASE_API_KEY") or None,
-            atomic_ticket_write=True,
+            atomic_ticket_write=True, experiment_freeze=True,
         )
         summary = run_ticket_mode(store, args.intake_id, datetime.now(timezone.utc), reply)
     except TicketModeError as error:
@@ -343,6 +367,11 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
             reply("I could not freeze that ticket because the database was unavailable. Nothing was changed.")
         return error.exit_code
     print("PRORACLE ticket mode complete: " + " ".join(f"{k}={v}" for k, v in summary.items()))
+    if summary.get("experiment_errors"):
+        # The ticket and its reply are done; only the experiment rows are missing. Re-dispatching the same intake
+        # writes them from the stored ticket. Exit 4 makes the workflow run red instead of silently green.
+        print("PRORACLE ticket mode: the experiment rows could not be written; run the same intake again", file=sys.stderr)
+        return 4
     return 0
 
 
