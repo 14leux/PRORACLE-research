@@ -630,7 +630,28 @@ def _main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) -
         return error.exit_code
     mode = "dry-run" if args.dry_run else "real"
     print(f"PRORACLE review complete ({mode}): " + " ".join(f"{k}={v}" for k, v in summary.items()))
-    return 0
+    return _experiment_step(store, send, args, mode)
+
+
+def _experiment_step(store: Any, send: Callable[[str], None], args: argparse.Namespace, mode: str) -> int:
+    """Settle the long-ticket experiment slates after the legacy review. A failure here never undoes or blocks the
+    legacy review above, and prints the failure's class only (the logs are public)."""
+    from proracle.longticket_review import run_experiment_review
+
+    try:
+        summary = run_experiment_review(
+            store,
+            now=datetime.now(timezone.utc),
+            send=None if args.dry_run else send,
+            dry_run=args.dry_run,
+            show=print if args.show_text else None,
+        )
+    except Exception as error:  # noqa: BLE001 - deliberate: no value may reach a public log
+        label = getattr(error, "stop_label", None) or type(error).__name__
+        print(f"PRORACLE experiment review stopped: {label}", file=sys.stderr)
+        return 4
+    print(f"PRORACLE experiment review complete ({mode}): " + " ".join(f"{k}={v}" for k, v in summary.items()))
+    return 4 if summary.get("experiment_slate_errors") else 0
 
 
 if __name__ == "__main__":
