@@ -52,13 +52,35 @@ _CANDIDATE_FIXTURE = "fixture:fixtures!predictions_fixture_id_fkey(competition_i
 _IGNORE_DUPLICATES = "resolution=ignore-duplicates,return=minimal"
 
 
+_DB_CODE = re.compile(r"[0-9A-Z]{5}|PGRST[0-9]{3}")
+
+
+def _function_error_code(table: str, raw: bytes) -> str | None:
+    """The error code of a failed database-function call, and nothing else from the body."""
+    if not table.startswith("rpc/"):
+        return None
+    try:
+        code = json.loads(raw).get("code")
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return code if isinstance(code, str) and _DB_CODE.fullmatch(code) else None
+
+
+# write_ticket raises this code for a ticket left incomplete by an earlier partial write (the old path).
+_STRANDED_CODE = "PR001"
+# PostgREST's code for "no such function": the migration has not been applied yet.
+_NO_FUNCTION_CODE = "PGRST202"
+
+
 class SupabaseStoreError(Exception):
     """Safe database failure with no URL, key, response body, or raw exception text."""
 
     kind = "database"
 
-    def __init__(self, *, http_status: int | None = None):
+    def __init__(self, *, http_status: int | None = None, db_code: str | None = None):
         self.error_code = "PERSISTENCE_FAILED"
+        # Only a fixed-format code (SQLSTATE or PGRST###) read from a database-function error; never text.
+        self.db_code = db_code
         self.retryable = http_status is None or http_status >= 500
         self.http_status = http_status
         super().__init__(self.error_code)
@@ -234,8 +256,8 @@ class SupabaseRESTStore:
                 response_headers = response.headers
         except HTTPError as error:
             # The body and URL are deliberately discarded; neither enters logs or exceptions.
-            error.read()
-            raise SupabaseStoreError(http_status=error.code) from None
+            raw = error.read()
+            raise SupabaseStoreError(http_status=error.code, db_code=_function_error_code(table, raw)) from None
         except (URLError, OSError, TimeoutError):
             raise SupabaseStoreError() from None
         if status < 200 or status >= 300:
@@ -1140,11 +1162,12 @@ class SupabaseRESTStore:
             draws=draws,
         )
 
-    def append_ticket(self, ticket: Ticket) -> None:
-        """Write a ticket, its fixtures and its arm picks.
+    def append_ticket(self, ticket: Ticket) -> str | None:
+        """Write a ticket, its fixtures and its arm picks; returns EXISTS when the function found it already
+        complete, CREATED when it wrote it, None on the old path.
 
         With atomic_ticket_write, one database function does all three inserts in one transaction (all or
-        nothing), and a 404 (migration not applied) falls back to the old path below. The old path is three
+        nothing), and a missing function (PGRST202, migration not applied) falls back to the old path below. The old path is three
         requests, not one transaction: if a later one fails, the ticket row stays with fewer ticket_fixtures
         rows than its fixture_count; such a ticket is incomplete and is ignored when arms are scored.
         """
@@ -1176,7 +1199,7 @@ class SupabaseRESTStore:
             # One transaction: all three inserts or none. Every pick row carries the same keys (Lesson 182),
             # so arms A and C have a null adjustment. A 404 means the function is not there yet.
             try:
-                self._rpc(
+                outcome = self._rpc(
                     "write_ticket",
                     {
                         "p_ticket": head,
@@ -1198,9 +1221,12 @@ class SupabaseRESTStore:
                         ],
                     },
                 )
-                return
+                return "EXISTS" if outcome == "EXISTS" else "CREATED"
             except SupabaseStoreError as error:
-                if error.http_status != 404:
+                if error.db_code == _STRANDED_CODE:
+                    # The database answered: this ticket is half-written. A data problem, not an outage.
+                    raise StoredDataInconsistent() from None
+                if not (error.http_status == 404 and error.db_code == _NO_FUNCTION_CODE):
                     raise
         self._request("POST", "tickets", payload=head, prefer="return=minimal")
         self._request(

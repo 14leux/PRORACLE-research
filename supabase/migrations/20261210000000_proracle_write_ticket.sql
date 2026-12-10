@@ -40,6 +40,10 @@ begin
 
     -- One writer per ticket at a time; a second run waits, then sees the first run's committed ticket.
     perform pg_advisory_xact_lock(hashtextextended('proracle.write_ticket:' || v_id::text, 0));
+    -- The same intake under another id is the same ticket: serialise on the intake too (same lock order always).
+    if v_intake is not null then
+        perform pg_advisory_xact_lock(hashtextextended('proracle.write_ticket.intake:' || v_intake::text, 0));
+    end if;
 
     select t.id, t.fixture_count into v_existing, v_existing_count
       from proracle.tickets t
@@ -56,7 +60,7 @@ begin
             return 'EXISTS';
         end if;
         raise exception 'write_ticket: ticket % exists but is incomplete (stranded by an earlier partial write)', v_existing
-            using errcode = 'P0001';
+            using errcode = 'PR001';
     end if;
 
     insert into proracle.tickets (

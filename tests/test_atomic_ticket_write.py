@@ -7,6 +7,7 @@ run against a disposable local database; the contract tests here read that SQL a
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import unittest
@@ -19,7 +20,7 @@ from urllib.parse import unquote
 
 from proracle import ticket as tk
 from proracle.rating import RATING_MODEL_NAME
-from proracle.supabase_adapter import SupabaseRESTStore, SupabaseStoreError
+from proracle.supabase_adapter import SupabaseRESTStore, SupabaseStoreError, StoredDataInconsistent
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATION = ROOT / "supabase" / "migrations" / "20261210000000_proracle_write_ticket.sql"
@@ -104,6 +105,8 @@ class Transport:
             if fragment in request.full_url:
                 if isinstance(answer, int):
                     raise HTTPError(request.full_url, answer, "x", {}, None)  # type: ignore[arg-type]
+                if isinstance(answer, tuple):  # (status, error body)
+                    raise HTTPError(request.full_url, answer[0], "x", {}, io.BytesIO(answer[1].encode()))  # type: ignore[arg-type]
                 return Response(answer)
         return Response(self.default)
 
@@ -169,10 +172,59 @@ class AtomicWriteTests(unittest.TestCase):
 
     def test_a_database_without_the_migration_gets_the_old_three_requests(self) -> None:
         ticket = screenshot_ticket(with_b=True)
-        net = Transport({"rpc/write_ticket": 404})
+        net = Transport({"rpc/write_ticket": (404, '{"code":"PGRST202","message":"Could not find the function"}')})
         with patch("proracle.supabase_adapter.urlopen", net):
             store().append_ticket(ticket)
         self.assertEqual(net.paths(), ["rpc/write_ticket", "tickets", "ticket_fixtures", "ticket_arm_picks"])
+
+    def test_a_404_that_is_not_a_missing_function_is_not_a_reason_to_fall_back(self) -> None:
+        # PostgREST also answers 404 for some errors raised inside a function (a missing relation, say).
+        for body in ('{"code":"42P01","message":"relation missing"}', "not json", ""):
+            net = Transport({"rpc/write_ticket": (404, body)})
+            with patch("proracle.supabase_adapter.urlopen", net):
+                with self.assertRaises(SupabaseStoreError):
+                    store().append_ticket(screenshot_ticket(with_b=False))
+            self.assertEqual(net.paths(), ["rpc/write_ticket"], body)
+
+    def test_a_stranded_ticket_is_reported_as_a_data_problem_not_an_outage(self) -> None:
+        net = Transport({"rpc/write_ticket": (400, '{"code":"PR001","message":"exists but is incomplete"}')})
+        with patch("proracle.supabase_adapter.urlopen", net):
+            with self.assertRaises(StoredDataInconsistent) as caught:
+                store().append_ticket(screenshot_ticket(with_b=False))
+        self.assertEqual(caught.exception.exit_code, 5)
+        self.assertEqual(net.paths(), ["rpc/write_ticket"])
+
+    def test_the_error_keeps_only_a_fixed_format_code_never_the_body_text(self) -> None:
+        net = Transport({"rpc/write_ticket": (400, '{"code":"secret value here","message":"a secret"}')})
+        with patch("proracle.supabase_adapter.urlopen", net):
+            with self.assertRaises(SupabaseStoreError) as caught:
+                store().append_ticket(screenshot_ticket(with_b=False))
+        self.assertIsNone(caught.exception.db_code)
+        self.assertNotIn("secret", str(caught.exception))
+
+    def test_the_answer_says_whether_it_wrote_or_found_the_ticket(self) -> None:
+        for answer in ("CREATED", "EXISTS"):
+            net = Transport({"rpc/write_ticket": answer})
+            with patch("proracle.supabase_adapter.urlopen", net):
+                self.assertEqual(store().append_ticket(screenshot_ticket(with_b=False)), answer)
+        net = Transport()
+        with patch("proracle.supabase_adapter.urlopen", net):
+            self.assertIsNone(store(atomic=False).append_ticket(screenshot_ticket(with_b=False)))
+
+    def test_every_pick_row_matches_the_legacy_row_value_for_value(self) -> None:
+        ticket = screenshot_ticket(with_b=True)
+        atomic, legacy = Transport({"rpc/write_ticket": "CREATED"}), Transport()
+        with patch("proracle.supabase_adapter.urlopen", atomic):
+            store().append_ticket(ticket)
+        with patch("proracle.supabase_adapter.urlopen", legacy):
+            store(atomic=False).append_ticket(ticket)
+        new = json.loads(atomic.requests[0].data)["p_picks"]
+        old = json.loads(legacy.requests[2].data)
+        self.assertEqual(new, [{k: v for k, v in row.items() if k != "ticket_id"} for row in old])
+        self.assertTrue(all(row["frozen_at"] and row["kickoff_at"] for row in new))
+        old_head = json.loads(legacy.requests[0].data)
+        self.assertEqual(json.loads(atomic.requests[0].data)["p_ticket"], old_head)
+        self.assertEqual(json.loads(atomic.requests[0].data)["p_fixtures"], json.loads(legacy.requests[1].data))
 
     def test_without_the_flag_the_old_path_is_used_and_the_function_is_never_called(self) -> None:
         net = Transport()
@@ -227,10 +279,19 @@ class CompletenessTests(unittest.TestCase):
         self.assertFalse(self.exists(head=head_rows(), fixtures=fixture_rows(20), picks=pick_rows(19, 20)))
         self.assertFalse(self.exists(head=head_rows(), fixtures=fixture_rows(20), picks=pick_rows(20, 0)))
 
+    def test_the_count_boundary_is_exact(self) -> None:
+        # One fixture short, one too many, and the same fixture repeated all fail; exactly 20 distinct passes.
+        self.assertFalse(self.exists(head=head_rows(), fixtures=fixture_rows(19), picks=pick_rows(20, 20)))
+        self.assertFalse(self.exists(head=head_rows(), fixtures=fixture_rows(21), picks=pick_rows(20, 20)))
+        repeated = [{"arm": "A", "fixture_id": "f0"}] * 20 + [{"arm": "C", "fixture_id": f"f{i}"} for i in range(20)]
+        self.assertFalse(self.exists(head=head_rows(), fixtures=fixture_rows(20), picks=repeated))
+        self.assertTrue(self.exists(head=head_rows(), fixtures=fixture_rows(20), picks=pick_rows(20, 20)))
+
     def test_fewer_arm_b_picks_do_not_make_a_ticket_incomplete(self) -> None:
         # A league-scoped rule writes fewer arm B rows than fixtures on purpose (audit finding 11). Only arms
         # A and C are asked for, so B can never make a good ticket look incomplete.
-        net = Transport({"/tickets?": head_rows(), "/ticket_fixtures?": fixture_rows(20), "/ticket_arm_picks?": pick_rows(20, 20)})
+        with_b = pick_rows(20, 20) + [{"arm": "B", "fixture_id": "f0"}]  # one B row, 19 fixtures without one
+        net = Transport({"/tickets?": head_rows(), "/ticket_fixtures?": fixture_rows(20), "/ticket_arm_picks?": with_b})
         with patch("proracle.supabase_adapter.urlopen", net):
             self.assertTrue(store().screenshot_ticket_exists(INTAKE))
         picks_url = [r.full_url for r in net.requests if "/ticket_arm_picks?" in r.full_url][0]
@@ -254,6 +315,40 @@ class CompletenessTests(unittest.TestCase):
 def _sql(text: str) -> str:
     text = re.sub(r"--[^\n]*", "", text)
     return re.sub(r"\s+", " ", text).strip().lower()
+
+
+class WiringTests(unittest.TestCase):
+    """The entry points that write tickets must turn the atomic write on."""
+
+    def test_ticket_mode_and_the_self_hosted_runner_build_the_store_with_the_flag(self) -> None:
+        root = Path(__file__).resolve().parent.parent / "proracle"
+        for name in ("ticket_mode.py", "self_hosted.py"):
+            text = (root / name).read_text(encoding="utf-8")
+            call = re.search(r"SupabaseRESTStore\((.*?)\n\s*\)", text, re.S)
+            self.assertIsNotNone(call, name)
+            self.assertIn("atomic_ticket_write=True", call.group(1), name)
+
+    def test_a_found_ticket_is_counted_as_existing_not_created(self) -> None:
+        class Store:
+            def ticket_exists(self, d, v):
+                return False
+
+            def active_rules(self):
+                return []
+
+            def ticket_pool(self, *a):
+                return []
+
+            def draw_counts(self):
+                return {}
+
+            def append_ticket(self, ticket):
+                return "EXISTS"
+
+        now = datetime(2030, 1, 1, 12, tzinfo=timezone.utc)
+        with patch.object(tk, "build_ticket", return_value=simulated_ticket()):
+            summary = tk.run_daily_ticket(Store(), now)
+        self.assertEqual((summary["ticket_exists"], summary["ticket_created"], summary["ticket_errors"]), (1, 0, 0))
 
 
 class MigrationContractTests(unittest.TestCase):

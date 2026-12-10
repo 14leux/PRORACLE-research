@@ -7,8 +7,8 @@
 -- a retry after that fault creates exactly one complete ticket; repeating the call returns EXISTS and changes
 -- nothing; a stranded incomplete ticket (made by hand, as the old three-request path could) raises instead of
 -- being hidden; a league-scoped arm B with fewer picks than fixtures is a complete ticket; the runtime role can
--- call it (row-level policies allow its inserts). The concurrent-run proof needs two sessions and is done by
--- the parallel end-to-end run described in the pull request (two simultaneous calls give one ticket).
+-- call it (row-level policies allow its inserts). The concurrent-run proof needs two sessions, so it is
+-- not in this single-session script: the pull request reports a parallel run (8 simultaneous callers, one ticket).
 begin;
 
 do $verify$
@@ -20,6 +20,11 @@ declare
     tk1 constant uuid := '00000000-0000-4000-8000-0000000000b1';
     tk2 constant uuid := '00000000-0000-4000-8000-0000000000b2';
     tk3 constant uuid := '00000000-0000-4000-8000-0000000000b3';
+    tk4 constant uuid := '00000000-0000-4000-8000-0000000000b4';
+    tk5 constant uuid := '00000000-0000-4000-8000-0000000000b5';
+    tk6 constant uuid := '00000000-0000-4000-8000-0000000000b6';
+    i1 constant uuid := '00000000-0000-4000-8000-0000000000c1';
+    i2 constant uuid := '00000000-0000-4000-8000-0000000000c2';
     frozen text := to_char(now() - interval '6 days', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
     kick text := to_char(now() - interval '5 days', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
     head jsonb;
@@ -82,6 +87,9 @@ begin
         perform proracle.write_ticket(head, fixtures, bad_picks);
     exception when others then
         failed := true;
+        if sqlstate not in ('23514', '22P02') then
+            raise exception 'fault check failed: wrong reason (% %)', sqlstate, sqlerrm;
+        end if;
     end;
     if not failed then
         raise exception 'fault check failed: the bad payload was accepted';
@@ -109,9 +117,13 @@ begin
     failed := false;
     begin
         perform proracle.write_ticket(
-            jsonb_set(head, '{id}', to_jsonb(tk2::text)), fixtures, jsonb_build_array(picks -> 0, picks -> 1));
+            jsonb_set(jsonb_set(head, '{id}', to_jsonb(tk2::text)), '{ticket_date}', to_jsonb('2030-01-05'::text)),
+            fixtures, jsonb_build_array(picks -> 0, picks -> 1));
     exception when others then
         failed := true;
+        if sqlerrm not like '%not a complete ticket%' then
+            raise exception 'completeness check failed: refused for the wrong reason (% %)', sqlstate, sqlerrm;
+        end if;
     end;
     if not failed then raise exception 'completeness check failed: a ticket without arm C was accepted'; end if;
     select count(*) into n from proracle.tickets where id = tk2;
@@ -128,7 +140,9 @@ begin
             fixtures, picks);
     exception when others then
         failed := true;
-        if sqlerrm not like '%stranded%' then raise exception 'stranded check failed: wrong error: %', sqlerrm; end if;
+        if sqlstate <> 'PR001' or sqlerrm not like '%stranded%' then
+            raise exception 'stranded check failed: wrong error: % %', sqlstate, sqlerrm;
+        end if;
     end;
     if not failed then raise exception 'stranded check failed: the incomplete ticket was reported as existing or rewritten'; end if;
     select count(*) into n from proracle.ticket_fixtures where ticket_id = tk3;
@@ -157,7 +171,38 @@ begin
     reset role;
     if answer <> 'CREATED' then raise exception 'runtime-role check failed: expected CREATED, got %', answer; end if;
 
-    raise notice 'verify_write_ticket: all checks passed (invoker, fault, retry, completeness, stranded, league-scoped, runtime role)';
+    -- 8. A screenshot ticket is found by its intake as well as by its id: the same intake under another ticket id
+    --    is EXISTS (one ticket for the intake), and a half-written head for an intake raises under any id.
+    insert into proracle.intake_updates (update_id, kind) values (990001, 'IMAGE'), (990002, 'IMAGE');
+    insert into proracle.intake_tickets (id, update_id, ticket_date, source_kind, vision_model, rows_read, rows_kept, rows_matched)
+    values (i1, 990001, '2030-01-06', 'IMAGE', 'synthetic', 2, 2, 2),
+           (i2, 990002, '2030-01-06', 'IMAGE', 'synthetic', 2, 2, 2);
+    answer := proracle.write_ticket(
+        head || jsonb_build_object('id', tk4, 'ticket_kind', 'SCREENSHOT', 'design_version', 'wt-shot', 'intake_id', i1),
+        fixtures, picks);
+    if answer <> 'CREATED' then raise exception 'intake check failed: expected CREATED, got %', answer; end if;
+    answer := proracle.write_ticket(
+        head || jsonb_build_object('id', tk5, 'ticket_kind', 'SCREENSHOT', 'design_version', 'wt-shot', 'intake_id', i1),
+        fixtures, picks);
+    if answer <> 'EXISTS' then raise exception 'intake check failed: same intake, other id: expected EXISTS, got %', answer; end if;
+    select count(*) into n from proracle.tickets where intake_id = i1;
+    if n <> 1 then raise exception 'intake check failed: % tickets for one intake', n; end if;
+    select count(*) into n from proracle.tickets where id = tk5;
+    if n <> 0 then raise exception 'intake check failed: a second ticket row was written for the intake'; end if;
+    insert into proracle.tickets (id, ticket_date, ticket_kind, design_version, seed, pool_size, fixture_count, frozen_at, intake_id)
+    values (tk6, '2030-01-07', 'SCREENSHOT', 'wt-shot', 'wt-seed-3', 2, 2, now() - interval '6 days', i2);
+    failed := false;
+    begin
+        perform proracle.write_ticket(
+            head || jsonb_build_object('id', tk5, 'ticket_kind', 'SCREENSHOT', 'design_version', 'wt-shot', 'intake_id', i2),
+            fixtures, picks);
+    exception when others then
+        failed := true;
+        if sqlstate <> 'PR001' then raise exception 'intake check failed: wrong error % %', sqlstate, sqlerrm; end if;
+    end;
+    if not failed then raise exception 'intake check failed: a stranded head for the intake was ignored'; end if;
+
+    raise notice 'verify_write_ticket: all checks passed (invoker, fault, retry, completeness, stranded, league-scoped, runtime role, intake)';
 end
 $verify$;
 
