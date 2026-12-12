@@ -824,6 +824,27 @@ class SupabaseRESTStore:
             ids.add(ticket_id)
         return ids
 
+    def experiment_slate_ticket_ids(self) -> set[str] | None:
+        """Tickets that have an ELIGIBLE experiment slate, whose message replaces the old review.
+
+        None when the experiment tables are not there yet."""
+        try:
+            rows = self._fetch_all(
+                "experiment_slates",
+                (("select", "ticket_id"), ("eligibility_status", "eq.ELIGIBLE"), ("order", "ticket_id.asc")),
+            )
+        except SupabaseStoreError as error:
+            if error.http_status == 404:
+                return None
+            raise
+        ids: set[str] = set()
+        for row in rows:
+            ticket_id = row.get("ticket_id")
+            if not isinstance(ticket_id, str):
+                raise SupabaseStoreError()
+            ids.add(ticket_id)
+        return ids
+
     def ticket_review_inputs(self, ticket_id: str) -> Mapping[str, Any]:
         """A ticket's fixtures (in ticket order, with names and kickoffs) and every frozen arm pick."""
         fixture_rows = self._fetch_all(

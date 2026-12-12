@@ -75,6 +75,8 @@ All 3 draw changes helped. Underdog changes: 1 helped, 0 hurt, 2 no effect. The 
 
 The claim row is written before the send, so a rerun cannot send it twice; if a send fails after the claim the run stops with exit code 4 and the message is not repeated. A scoring failure never blocks the existing review. The weekly summary block is not part of this step.
 
+From DECISION 280 the old per-ticket review is not sent for a ticket that has an eligible slate: the slate message is the one report. The old review still covers every other ticket (see docs/TICKETS.md).
+
 Apply `supabase/migrations/20261212000000_proracle_experiment_settlement.sql` (check with `supabase/tests/verify_experiment_settlement.sql` on a disposable database; roll back with `supabase/tests/rollback_experiment_settlement.sql`, which refuses if rows exist unless `-v allow_data_loss=1`). Until it is applied the review reports `experiment_not_deployed` and does nothing.
 
 ## Applying and rolling back
