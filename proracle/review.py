@@ -440,6 +440,22 @@ def split_for_telegram(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
     return parts
 
 
+def _slate_ticket_ids(store: Any, summary: dict[str, int]) -> set[str]:
+    """Tickets an eligible experiment slate reports on, so the old review is not sent for them as well.
+
+    Empty when the settlement tables are not deployed, and empty when the read fails: a duplicate message is a
+    smaller failure than a ticket that is never reported, so the old review then goes out as before."""
+    reader = getattr(store, "experiment_slate_ticket_ids", None)
+    if reader is None:
+        return set()
+    try:
+        ids = reader()
+    except Exception:  # noqa: BLE001 - the old review must still go out; counted, the class is not printed here
+        summary["replacement_unknown"] += 1
+        return set()
+    return set() if ids is None else set(ids)
+
+
 def run_review(
     store: Any,
     *,
@@ -456,7 +472,7 @@ def run_review(
     now = now.astimezone(timezone.utc)
     summary = {
         "considered": 0, "not_due": 0, "incomplete": 0, "reviewed": 0, "sent": 0,
-        "left_for_next_run": 0, "no_activation_time": 0,
+        "left_for_next_run": 0, "no_activation_time": 0, "replaced_by_slate": 0, "replacement_unknown": 0,
     }
     if frozen_after is None:
         # Without an activation time every old ticket would look like backlog, so nothing is reviewed.
@@ -465,12 +481,18 @@ def run_review(
     if not dry_run and send is None:
         raise ReviewError("a real run needs a way to send")
     reviewed = store.reviewed_ticket_ids()
+    replaced = _slate_ticket_ids(store, summary)
     records: list[TicketRecord] | None = None  # read once, only when a review is actually built
     pooled_rows: dict[str, list[luck.Row]] | None = None
     records_failed = False
     for header in store.reviewable_tickets(frozen_after):
         ticket_id = str(header["id"])
         if ticket_id in reviewed:
+            continue
+        if ticket_id in replaced:
+            # A ticket with an eligible slate gets the short prize-tier message instead (DECISION 280). No review row is
+            # written: nothing else reads one, and a slate that is never counted still gets its own message.
+            summary["replaced_by_slate"] += 1
             continue
         if summary["reviewed"] >= max_reviews:
             summary["left_for_next_run"] += 1
