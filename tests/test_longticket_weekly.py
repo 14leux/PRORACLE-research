@@ -316,6 +316,25 @@ class RunTests(unittest.TestCase):
         summary, sent, _ = run(FakeStore(rows))
         self.assertEqual((summary["weekly_sent"], len(sent)), (1, 1))
 
+    def test_a_slate_settling_after_the_week_cannot_lift_the_minimum_so_a_missed_monday_is_not_made_up_later(self) -> None:
+        rows = rows_for([slate(15, 12, 12, 12, settled=day(0)), slate(15, 9, 9, 9, settled=START - timedelta(days=9)), slate(15, 12, 12, 12, settled=END + timedelta(days=2))])
+        late_in_the_week = END + timedelta(days=2, hours=5)
+        summary, sent, _ = run(FakeStore(rows), now=late_in_the_week)  # still the due week until the next Monday 07:00 EAT
+        self.assertEqual((summary["weekly_below_minimum"], sent), (1, []))
+
+    def test_the_to_date_line_ignores_slates_that_settled_after_the_week(self) -> None:
+        rows = rows_for([slate(15, 12, 12, 12, settled=day(0)), slate(15, 9, 9, 9, settled=START - timedelta(days=9)), slate(15, 9, 9, 9, settled=START - timedelta(days=20)),
+                         slate(15, 12, 12, 12, settled=END + timedelta(hours=1))])
+        summary, sent, _ = run(FakeStore(rows), now=END + timedelta(days=1))
+        self.assertEqual(summary["weekly_sent"], 1)
+        self.assertIn("Experiment to date: 3 of 30 planned slates settled. 1 ticket still pending.", sent[0])
+
+    def test_as_of_leaves_earlier_and_unsettled_slates_alone(self) -> None:
+        a, b = slate(15, 12, 12, 12, settled=day(0)), slate(15, 0, 0, 0, status="EXCLUDED", settled=None)
+        self.assertEqual(wk.as_of([a, b], END), [a, b])
+        late = slate(15, 12, 12, 12, settled=END)
+        self.assertEqual([s.status for s in wk.as_of([late], END)], ["PENDING"])
+
     def test_the_three_may_include_slates_settled_in_other_weeks(self) -> None:
         rows = rows_for([slate(15, 12, 12, 12, settled=day(0)), slate(15, 9, 9, 9, settled=START - timedelta(days=9)), slate(15, 9, 9, 9, settled=START - timedelta(days=20))])
         summary, sent, _ = run(FakeStore(rows))

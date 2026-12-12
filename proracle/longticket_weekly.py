@@ -95,6 +95,17 @@ def week_label(start: date) -> str:
     return f"{start.day} {_MONTHS[start.month - 1]} – {end.day} {_MONTHS[end.month - 1]}"
 
 
+def as_of(slates: Sequence[WeekSlate], end_utc: datetime) -> list[WeekSlate]:
+    """The slates as they stood when the week ended: one that first settled later counts as still pending.
+
+    The message for a week is built from that week alone, however late it goes out, so a slate that settles after the
+    week cannot lift the three-slate minimum or change the "to date" line (a missed Monday is not made up on Wednesday)."""
+    return [
+        WeekSlate(s.n, "PENDING", {}, False, False, 0.0, None) if s.status == "SETTLED" and (s.settled_at is None or s.settled_at >= end_utc) else s
+        for s in slates
+    ]
+
+
 def in_week(slate: WeekSlate, start_utc: datetime, end_utc: datetime) -> bool:
     return slate.status == "SETTLED" and slate.settled_at is not None and start_utc <= slate.settled_at < end_utc
 
@@ -249,7 +260,7 @@ def run_weekly_review(
     if rows is None:
         summary["weekly_not_deployed"] = 1
         return summary
-    everything = slates_from_rows(rows)
+    everything = as_of(slates_from_rows(rows), end_utc)
     week = [s for s in everything if in_week(s, start_utc, end_utc)]
     if not week:
         summary["weekly_quiet"] = 1
