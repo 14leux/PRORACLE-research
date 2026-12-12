@@ -481,11 +481,18 @@ class MigrationContract(unittest.TestCase):
         self.assertIn("left rows behind", VERIFY)
         self.assertTrue(VERIFY.rstrip().endswith("rollback;"))
 
-    def test_the_migration_is_the_last_one_and_additive_by_name(self) -> None:
+    def test_the_experiment_migrations_are_the_last_ones_and_additive_by_name(self) -> None:
         names = sorted(p.name for p in (ROOT / "supabase" / "migrations").glob("*.sql"))
         self.assertIn("20261211000000_proracle_experiment_freeze.sql", names)
-        # the freeze migration stays the one before the settlement migration (Goal 4); nothing else sits between them
-        self.assertEqual(names[-2:], ["20261211000000_proracle_experiment_freeze.sql", "20261212000000_proracle_experiment_settlement.sql"])
+        # freeze, then settlement (Goal 4), then the weekly send log (DECISION 280); nothing else sits between them
+        self.assertEqual(
+            names[-3:],
+            [
+                "20261211000000_proracle_experiment_freeze.sql",
+                "20261212000000_proracle_experiment_settlement.sql",
+                "20261213000000_proracle_experiment_weekly_log.sql",
+            ],
+        )
 
 
 class OddsPolicy(unittest.TestCase):

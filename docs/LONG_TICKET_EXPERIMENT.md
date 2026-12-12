@@ -73,11 +73,33 @@ Draws 8 · Underdogs 6 · Original 5.
 All 3 draw changes helped. Underdog changes: 1 helped, 0 hurt, 2 no effect. The original needed 6 correct changes to qualify, beyond the three this design allows.
 ```
 
-The claim row is written before the send, so a rerun cannot send it twice; if a send fails after the claim the run stops with exit code 4 and the message is not repeated. A scoring failure never blocks the existing review. The weekly summary block is not part of this step.
+The claim row is written before the send, so a rerun cannot send it twice; if a send fails after the claim the run stops with exit code 4 and the message is not repeated. A scoring failure never blocks the existing review. The weekly message is the next section.
 
 From DECISION 280 the old per-ticket review is not sent for a ticket that has an eligible slate: the slate message is the one report. The old review still covers every other ticket (see docs/TICKETS.md).
 
 Apply `supabase/migrations/20261212000000_proracle_experiment_settlement.sql` (check with `supabase/tests/verify_experiment_settlement.sql` on a disposable database; roll back with `supabase/tests/rollback_experiment_settlement.sql`, which refuses if rows exist unless `-v allow_data_loss=1`). Until it is applied the review reports `experiment_not_deployed` and does nothing.
+
+## The weekly message
+One short message summarising the slates that settled in the previous week (Monday to Sunday, East Africa Time). It is built by `proracle/longticket_weekly.py` and sent at the end of the same review run, after the per-slate step.
+
+```
+PRORACLE weekly ticket review · 7–13 December
+Reached the prize cutoff on 2 of 5 settled tickets.
+The original qualified once. The draw entry earned 1 extra qualification. The underdog entry added none.
+
+Best finish: 12/15 · 3 wrong · one pick above the cutoff.
+Closest miss: 10/15 · needed 11 · one pick short.
+Same-budget luck check: randomly placing the same changes would qualify on about 0.4 of the 2 close tickets (the original missed by one to three picks). We qualified on 1.
+
+Experiment to date: 6 of 30 planned slates settled. 2 tickets still pending. 1 excluded.
+```
+
+- **Which week.** A slate belongs to the week its last result first arrived (the first settled revision), so a later correction never moves it. Only the latest due week is ever sent; a long gap does not send old weeks.
+- **When.** Due from Monday 07:00 EAT. The review workflow's schedule is throttled by GitHub (observed gaps of 8 to 14 hours), so it goes out on the first run after that time.
+- **Whether.** Nothing is sent for a week in which no slate settled, and nothing is sent before three slates have settled in total. Both counts, and the "to date" line, are taken as the week ended: a slate that settles after the week is counted as pending, so a late settlement cannot lift the minimum and a missed Monday is not made up on Wednesday.
+- **Extra qualifications** follow the share-credit rule (pre-registration 12.3): the original missed and an alternative reached the cutoff; when both rescue the same slate each gets one half, and the slate still counts once. "Close tickets" are the informative slates (the original missed by one to three picks), the only ones the same-budget luck check can speak to.
+- **Send states** (pre-registration 18.1), in `proracle.experiment_weekly_log` (insert-only, one row per week and state): SENDING is written before the send and SENT after it. Telegram has no idempotency key and the bot cannot list what it sent, so a run that finds SENDING with no SENT never sends again. It records ALERTED once and stops with exit code 4 (one failure alert, not one per run). To recover: check the Telegram chat, resend the text by hand if it is missing (a dry run with `--show-text` prints it), then record `SENT` for that week with the service role: `insert into proracle.experiment_weekly_log (week_start, state) values ('<Monday>', 'SENT');`.
+- Until `supabase/migrations/20261213000000_proracle_experiment_weekly_log.sql` is applied the step reports `weekly_not_deployed` and does nothing. Check it with `supabase/tests/verify_experiment_weekly_log.sql` on a disposable database; roll back with `supabase/tests/rollback_experiment_weekly_log.sql` (refuses if rows exist unless `-v allow_data_loss=1`).
 
 ## Applying and rolling back
 
