@@ -88,7 +88,7 @@ jobs:
           SUPABASE_API_KEY: ${{ secrets.SUPABASE_API_KEY }}
         run: python -m proracle.luck_snapshot
 
-      - name: Mark a failed luck snapshot on the run page (no Telegram: it runs every 30 minutes)
+      - name: "Mark a failed luck snapshot on the run page (no Telegram: it runs every 30 minutes)"
         if: ${{ !cancelled() && steps.luck.outcome == 'failure' }}
         run: |
           echo "::warning title=Luck snapshot::The luck snapshot step failed in this run; the bot keeps showing the last stored snapshot."
