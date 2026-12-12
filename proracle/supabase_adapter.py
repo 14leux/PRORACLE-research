@@ -64,6 +64,8 @@ _TABLES = frozenset(
         # proracle.write_experiment_settlement; the claim table is written before a per-slate message is sent.
         "experiment_settlements",
         "experiment_slate_messages",
+        # The weekly message's insert-only send log (migration 20261213000000).
+        "experiment_weekly_log",
     }
 )
 # Database functions the adapter may call (migrations 20261210000000 and 20261211000000). Anything else is refused.
@@ -1539,6 +1541,83 @@ class SupabaseRESTStore:
                 "POST",
                 "experiment_slate_messages",
                 payload={"slate_id": slate_id, "settlement_id": settlement_id},
+                prefer="return=minimal",
+            )
+        except SupabaseStoreError as error:
+            if error.http_status == 409:
+                return False
+            raise
+        return True
+
+    def experiment_weekly_inputs(self) -> list[Mapping[str, Any]] | None:
+        """Every eligible slate with its latest settlement revision and when it first settled, for the weekly message.
+
+        None when the settlement tables are not there yet."""
+        try:
+            slates = self._fetch_all(
+                "experiment_slates",
+                (("select", "id,original_count"), ("eligibility_status", "eq.ELIGIBLE"), ("order", "frozen_at.asc,id.asc")),
+            )
+            settlements = self._fetch_all(
+                "experiment_settlements",
+                (
+                    ("select", "slate_id,revision,status,settled_at,scores,informative,portfolio_qualified,p_random"),
+                    ("order", "slate_id.asc,revision.asc"),
+                ),
+            )
+        except SupabaseStoreError as error:
+            if error.http_status == 404:
+                return None
+            raise
+        latest: dict[str, Mapping[str, Any]] = {}
+        first_settled: dict[str, Any] = {}
+        for row in settlements:  # ascending revision: the last row wins, the first SETTLED row fixes the week
+            slate_id = str(row["slate_id"])
+            latest[slate_id] = row
+            if row.get("status") == "SETTLED" and slate_id not in first_settled:
+                first_settled[slate_id] = row.get("settled_at")
+        out: list[Mapping[str, Any]] = []
+        for slate in slates:
+            slate_id = str(slate["id"])
+            row = latest.get(slate_id)
+            out.append(
+                {
+                    "original_count": slate["original_count"],
+                    "latest_status": None if row is None else row["status"],
+                    "latest_scores": None if row is None else row.get("scores"),
+                    "latest_informative": None if row is None else row.get("informative"),
+                    "latest_portfolio_qualified": None if row is None else row.get("portfolio_qualified"),
+                    "latest_p_random": None if row is None else row.get("p_random"),
+                    "first_settled_at": first_settled.get(slate_id),
+                }
+            )
+        return out
+
+    def experiment_weekly_states(self, week_start: date) -> set[str] | None:
+        """The states recorded for one week's message (SENDING, SENT, ALERTED). None when the log is not there yet."""
+        try:
+            rows = self._fetch_all(
+                "experiment_weekly_log",
+                (("select", "state"), ("week_start", f"eq.{week_start.isoformat()}"), ("order", "state.asc")),
+            )
+        except SupabaseStoreError as error:
+            if error.http_status == 404:
+                return None
+            raise
+        states: set[str] = set()
+        for row in rows:
+            if not isinstance(row.get("state"), str):
+                raise SupabaseStoreError()
+            states.add(row["state"])
+        return states
+
+    def record_experiment_weekly_state(self, week_start: date, state: str) -> bool:
+        """Append one state for a week. False when that state is already recorded (the claim is already held)."""
+        try:
+            self._request(
+                "POST",
+                "experiment_weekly_log",
+                payload={"week_start": week_start.isoformat(), "state": state},
                 prefer="return=minimal",
             )
         except SupabaseStoreError as error:
