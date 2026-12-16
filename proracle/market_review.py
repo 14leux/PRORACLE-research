@@ -38,26 +38,26 @@ def _comparison(portfolios, latest, config):
             totals[name][0] += hits >= n - 4
             totals[name][1] += hits >= (9 * n + 9) // 10
             totals[name][2] += 1
-    lines = [f"Progress: {len(settled)} settled, {excluded} excluded; {len(cards)}/30 frozen.",
-             "Cumulative N-4 / 90% (settled cards):"]
-    lines.extend(f"{name}: {q}/{denom} / {h}/{denom}" for name, (q, h, denom) in totals.items() if denom)
+    lines = [f"Cohort: {len(cards)}/30 frozen; {len(settled)} settled; {excluded} excluded."]
+    lines.append("Qualified / 90% (settled): " + "; ".join(
+        f"{name} {q}/{denom}, {h}/{denom}"
+        for name, (q, h, denom) in totals.items() if denom))
     return "\n".join(lines)
 
 
 def _message(result, n, comparison, revision, ticket, config):
     heading = f"Research portfolio {_short(ticket)} | config {_short(config)}"
     if result['status'] == 'EXCLUDED':
-        return f"{heading} excluded: {result['reason']}.\n{comparison}"
+        return f"{heading} excluded: {result['reason']}.\n{comparison}\nUse /market details."
     score = result['score']
-    ordered = sorted(score['scores'].items(), key=lambda item: (-item[1], item[0]))
-    ranks = ', '.join(f'{name} {hits}/{n}' for name, hits in ordered)
-    delta = score['best'] - score['scores']['Market']
+    winners = ', '.join(sorted(name for name, hits in score['scores'].items() if hits == score['best']))
     yes = lambda value: 'yes' if value else 'no'
-    return (f"{heading} {'correction' if revision > 1 else 'final'}\n{ranks}\n"
-            f"Best vs Market: +{delta}; N-4 ({n-4}): {yes(score['qualified'])}; "
-            f"90%: {yes(score['hit90'])}.\n"
-            f"Control best: {score['control_best']}/{n}; N-4: {yes(score['control_qualified'])}; "
-            f"90%: {yes(score['control_hit90'])}.\n{comparison}")
+    target = (9*n + 9)//10
+    return (f"{heading} {'correction' if revision > 1 else 'final'}\n"
+            f"Winner(s): {winners}\n"
+            f"Best {score['best']}/{n}; Market {score['scores']['Market']}/{n}; Control {score['control_best']}/{n}\n"
+            f"Prize cutoff (N-4, {n-4}): {yes(score['qualified'])}; 90% ({target}): {yes(score['hit90'])}\n"
+            f"{comparison}\nUse /market details.")
 
 
 def run_market_review(store: Any, *, now: datetime, send: Callable[[str], None] | None,

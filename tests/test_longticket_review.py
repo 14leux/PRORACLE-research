@@ -122,6 +122,30 @@ def run(store, send, *, dry=False, show=None, **kw):
     return lr.run_experiment_review(store, now=NOW, send=None if dry else send, dry_run=dry, show=show, sleep=lambda _s: None, **kw)
 
 
+class MarketSuppression(unittest.TestCase):
+    def test_weekly_runs_if_experiment_review_fails(self):
+        from argparse import Namespace
+        args = Namespace(dry_run=False, show_text=False)
+        with patch('proracle.longticket_review.run_experiment_review', side_effect=RuntimeError('private')), \
+             patch('proracle.review._weekly_step', return_value=0) as weekly:
+            self.assertEqual(legacy_review._experiment_step(object(), lambda _: None, args, 'real'), 4)
+        weekly.assert_called_once()
+
+    def test_settlement_and_correction_persist_without_claim(self):
+        slate, outcomes = frozen_slate()
+        class MarketStore(FakeStore):
+            def market_portfolios(self): return [{'ticket_id': 't1'}]
+        store = MarketStore(slate, outcomes)
+        sender = Sender()
+        run(store, sender)
+        self.assertEqual((len(store.latest), store.claims, sender.sent), (1, [], []))
+        store.version += 1
+        run(store, sender)
+        self.assertEqual((len(store.latest), store.claims, sender.sent), (2, [], []))
+        run(store, sender)
+        self.assertEqual(len(store.latest), 2)
+
+
 class Settling(unittest.TestCase):
     def setUp(self) -> None:
         self.slate, self.outcomes = frozen_slate()

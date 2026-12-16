@@ -44,6 +44,7 @@ Deno.test("another chat gets no reply, no work, and a content-free audit row", a
       textMessage("/help", { chatId: 999 }), // a stranger
       textMessage("/help", { chatId: Number(ALLOWED), fromId: 999 }), // right chat id, wrong sender
       textMessage("/help", { type: "group" }), // right id but not a private chat
+      textMessage("/market details", { chatId: 999 }), // details remain operator-only
       { ...fileMessage("photo"), message: { ...fileMessage("photo").message, chat: { id: 999, type: "private" }, from: { id: 999 } } },
     ]
   ) {
@@ -54,7 +55,7 @@ Deno.test("another chat gets no reply, no work, and a content-free audit row", a
   assert.equal(kit.visionCalls.length, 0);
   assert.equal(kit.store.claimed.size, 0);
   assert.equal(kit.store.intakes.length, 0);
-  assert.equal(kit.store.audits.length, 4);
+  assert.equal(kit.store.audits.length, 5);
   for (const a of kit.store.audits) assert.deepEqual([a.action, a.outcome, a.detail], ["REJECTED_CHAT", "REFUSED", null]);
 });
 
@@ -113,6 +114,23 @@ Deno.test("market controls preview, confirm once, inspect, and reject invalid or
   assert.deepEqual(market()?.rules, {});
   await post(k, textMessage("/combine CONFIRM"));
   assert.deepEqual(market()?.rules, { D: 3, U: 3, R: 3 });
+});
+
+Deno.test("/market details shows only stored latest frozen lines and latest settlement scores", async () => {
+  const k = makeKit();
+  k.store.marketDetails = { ticketId:"12345678-1234-1234-1234-123456789abc", configId:"cfg-1", frozenAt:NOW.toISOString(), entries:{Market:"HDA",D:"DDA"}, control:{Market:"HDA",D:"DDA"}, fixtures:[{position:2,home:"A",away:"B"},{position:4,home:"C",away:"D"},{position:5,home:"E",away:"F"}], status:"SETTLED", scores:{Market:2,D:1}, controlScores:{Market:2,D:2} };
+  await post(k, textMessage("/market details"));
+  assert.match(k.tg.texts, /1\. A – B[\s\S]*2\. C – D[\s\S]*3\. E – F/);
+  assert.match(k.tg.texts, /Market:\nMarket: 1:H 2:D 3:A[\s\S]*Score 2\/3/);
+  assert.match(k.tg.texts, /Control:[\s\S]*Score 2\/3/);
+  assert.equal(k.visionCalls.length, 0);
+  await post(k,textMessage("/market details 12345678")); assert.match(k.tg.texts,/12345678-1234-1234-1234-123456789abc/);
+  await post(k,textMessage("/market details 12345678-1234-1234-1234-123456789abc")); assert.match(k.tg.texts,/SETTLED/);
+  await post(k,textMessage("/market details 12345678X")); assert.match(k.tg.texts,/8-character ID prefix/);
+  const ambiguous=makeKit(); ambiguous.store.marketDetailsAmbiguous=true; await post(ambiguous,textMessage("/market details 12345678")); assert.match(ambiguous.tg.texts,/more than one stored portfolio/);
+  const noMatch=makeKit(); noMatch.store.marketDetails=k.store.marketDetails; await post(noMatch,textMessage("/market details deadbeef")); assert.match(noMatch.tg.texts,/No stored market portfolio/);
+  const empty=makeKit(); await post(empty,textMessage("/market details")); assert.match(empty.tg.texts,/No stored market portfolio yet/);
+  const missing=makeKit(); missing.store.failOn="latestMarketPortfolio"; await post(missing,textMessage("/market details")); assert.match(missing.tg.texts,/not initialized/);
 });
 
 Deno.test("market /rule shortcuts are stateless previews with exact full-config commands", async () => {

@@ -456,6 +456,22 @@ def _slate_ticket_ids(store: Any, summary: dict[str, int]) -> set[str]:
     return set() if ids is None else set(ids)
 
 
+class MarketLookupError(Exception):
+    """Portfolio membership is unknown; notification must wait."""
+
+
+def market_ticket_ids(store):
+    """Read enrolled tickets; an unavailable migration preserves historical behavior."""
+    reader = getattr(type(store), "market_portfolios", None)
+    if not callable(reader):
+        return set()
+    try:
+        rows = store.market_portfolios()
+        return {str(row["ticket_id"]) for row in rows} if rows is not None else set()
+    except Exception as error:
+        raise MarketLookupError("market portfolio membership unavailable") from error
+
+
 def run_review(
     store: Any,
     *,
@@ -482,6 +498,7 @@ def run_review(
         raise ReviewError("a real run needs a way to send")
     reviewed = store.reviewed_ticket_ids()
     replaced = _slate_ticket_ids(store, summary)
+    market_ids = market_ticket_ids(store)
     records: list[TicketRecord] | None = None  # read once, only when a review is actually built
     pooled_rows: dict[str, list[luck.Row]] | None = None
     records_failed = False
@@ -489,7 +506,7 @@ def run_review(
         ticket_id = str(header["id"])
         if ticket_id in reviewed:
             continue
-        if ticket_id in replaced:
+        if ticket_id in replaced and ticket_id not in market_ids:
             # A ticket with an eligible slate gets the short prize-tier message instead (DECISION 280). No review row is
             # written: nothing else reads one, and a slate that is never counted still gets its own message.
             summary["replaced_by_slate"] += 1
@@ -547,7 +564,7 @@ def run_review(
         )
         summary["reviewed"] += 1
         if dry_run:
-            if show is not None:
+            if show is not None and ticket_id not in market_ids:
                 show(review.text)
             continue
         assert send is not None
@@ -556,6 +573,8 @@ def run_review(
         except Exception:
             # Not claimed, so nothing is sent: a retry on the next run cannot send twice.
             raise ReviewError("a review could not be recorded, so it was not sent; stopping") from None
+        if ticket_id in market_ids:
+            continue
         try:
             for part in split_for_telegram(review.text):
                 _send_with_retries(send, part, attempts=send_attempts, sleep=sleep)
@@ -633,6 +652,11 @@ def _main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) -
         store = SupabaseRESTStore(
             url, key, schema=env.get("PRORACLE_DB_SCHEMA", "proracle"), api_key=env.get("SUPABASE_API_KEY") or None
         )
+    except SupabaseStoreError as error:
+        print(f"PRORACLE review stopped: {error.stop_label}", file=sys.stderr)
+        return error.exit_code
+    legacy_code = 0
+    try:
         summary = run_review(
             store,
             now=datetime.now(timezone.utc),
@@ -641,6 +665,10 @@ def _main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) -
             dry_run=args.dry_run,
             show=print if args.show_text else None,
         )
+    except MarketLookupError:
+        print("PRORACLE review deferred: market portfolio membership unavailable", file=sys.stderr)
+        summary = None
+        legacy_code = 4
     except ReviewError as error:
         print(f"PRORACLE review stopped: {error}", file=sys.stderr)
         return 4
@@ -651,10 +679,11 @@ def _main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) -
         print(f"PRORACLE review stopped: {error.stop_label}", file=sys.stderr)
         return error.exit_code
     mode = "dry-run" if args.dry_run else "real"
-    print(f"PRORACLE review complete ({mode}): " + " ".join(f"{k}={v}" for k, v in summary.items()))
+    if summary is not None:
+        print(f"PRORACLE review complete ({mode}): " + " ".join(f"{k}={v}" for k, v in summary.items()))
     existing_code = _experiment_step(store, send, args, mode)
     market_code = _market_step(store, send, args, mode)
-    return existing_code or market_code
+    return legacy_code or existing_code or market_code
 
 
 def _market_step(store: Any, send: Callable[[str], None], args: argparse.Namespace, mode: str) -> int:
@@ -689,6 +718,7 @@ def _experiment_step(store: Any, send: Callable[[str], None], args: argparse.Nam
     except Exception as error:  # noqa: BLE001 - deliberate: no value may reach a public log
         label = getattr(error, "stop_label", None) or type(error).__name__
         print(f"PRORACLE experiment review stopped: {label}", file=sys.stderr)
+        _weekly_step(store, send, args, mode)
         return 4
     print(f"PRORACLE experiment review complete ({mode}): " + " ".join(f"{k}={v}" for k, v in summary.items()))
     weekly_code = _weekly_step(store, send, args, mode)

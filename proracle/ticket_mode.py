@@ -256,22 +256,24 @@ class ShotStore:
     def append_ticket(self, ticket: Ticket) -> None: ...
 
 
-def _freeze_experiment(store: Any, intake_id: str, summary: dict[str, int], reply=None) -> None:
+def _freeze_experiment(store: Any, intake_id: str, summary: dict[str, int]) -> None:
     """The long-ticket experiment step, from the persisted ticket and its stored freeze time (never from now).
 
     It runs after a ticket was written and also when the ticket already existed, so a retry that finds the ticket
     complete but its experiment rows missing writes them. A failure here never undoes the ticket or its reply: it
     is counted as ``experiment_errors`` so the run ends red (exit 4) instead of passing silently.
     """
-    if not getattr(store, "experiment_freeze", False):
-        return
     try:
-        summary.update(run_experiment_freeze(store, intake_id))
+        if getattr(store, "experiment_freeze", False):
+            summary.update(run_experiment_freeze(store, intake_id))
     except Exception as error:  # noqa: BLE001 -- isolation boundary: the experiment must never undo a frozen ticket
         summary["experiment_errors"] = 1
         # The class of failure only, never the message (it could hold a URL or a value).
         label = getattr(error, "stop_label", None) or type(error).__name__
         print(f"PRORACLE experiment freeze failed: {label}", file=sys.stderr)
+
+
+def _freeze_market(store: Any, intake_id: str, summary: dict[str, int], reply=None) -> None:
     # Separate error boundary and independent configuration.
     if callable(getattr(type(store), "market_config", None)):
         from proracle.market_freeze import run_market_freeze
@@ -292,6 +294,7 @@ def run_ticket_mode(
     if store.screenshot_ticket_exists(intake_id):
         summary["ticket_exists"] = 1
         _freeze_experiment(store, intake_id, summary)
+        _freeze_market(store, intake_id, summary)
         return summary
     intake = store.intake_ticket(intake_id)
     if intake is None:
@@ -323,11 +326,21 @@ def run_ticket_mode(
     if store.append_ticket(result.ticket) == "EXISTS":  # a concurrent run wrote it first
         summary["ticket_exists"] = 1
         _freeze_experiment(store, intake_id, summary)
+        _freeze_market(store, intake_id, summary)
         return summary
     summary["ticket_created"] = 1
-    if reply:
-        reply(format_reply(result))
-    _freeze_experiment(store, intake_id, summary, reply)
+    market_reply = []
+    _freeze_market(store, intake_id, summary, market_reply.append)
+    if summary.get("market_created") or summary.get("market_exists"):
+        _freeze_experiment(store, intake_id, summary)
+        if reply and market_reply:
+            reply(market_reply[0])
+    else:
+        try:
+            if reply:
+                reply(format_reply(result))
+        finally:
+            _freeze_experiment(store, intake_id, summary)
     return summary
 
 
