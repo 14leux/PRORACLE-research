@@ -108,3 +108,8 @@ docker exec $container psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -f /tm
 ## The long-ticket experiment
 
 Screenshot tickets of 10 to 20 rows also get two frozen paper entries, Draws and Underdogs, stored in separate additive tables and switched off by default. They never change the arms above. See [LONG_TICKET_EXPERIMENT.md](LONG_TICKET_EXPERIMENT.md).
+
+
+## Independent market paper study
+
+See [Market paper portfolios](MARKET_PORTFOLIOS.md) for the opt-in research protocol, permitted price use, rollout and pause instructions. Commands: `/market [off] [CONFIRM]` and `/combine [D n] [U n] [R n] [CONFIRM]`. Existing ticket and model rules are unchanged.

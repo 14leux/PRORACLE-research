@@ -652,7 +652,25 @@ def _main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) -
         return error.exit_code
     mode = "dry-run" if args.dry_run else "real"
     print(f"PRORACLE review complete ({mode}): " + " ".join(f"{k}={v}" for k, v in summary.items()))
-    return _experiment_step(store, send, args, mode)
+    existing_code = _experiment_step(store, send, args, mode)
+    market_code = _market_step(store, send, args, mode)
+    return existing_code or market_code
+
+
+def _market_step(store: Any, send: Callable[[str], None], args: argparse.Namespace, mode: str) -> int:
+    from proracle.market_review import run_market_review
+
+    if not callable(getattr(type(store), "market_portfolios", None)):
+        return 0
+    try:
+        summary = run_market_review(
+            store, now=datetime.now(timezone.utc), send=None if args.dry_run else send,
+            dry_run=args.dry_run, show=print if args.show_text else None)
+    except Exception as error:
+        print(f"PRORACLE market review stopped: {type(error).__name__}", file=sys.stderr)
+        return 4
+    print(f"PRORACLE market review complete ({mode}): " + " ".join(f"{k}={v}" for k, v in summary.items()))
+    return 4 if summary.get("market_errors") else 0
 
 
 def _experiment_step(store: Any, send: Callable[[str], None], args: argparse.Namespace, mode: str) -> int:

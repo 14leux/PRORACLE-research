@@ -15,7 +15,7 @@ COMMANDS_TS = (FUNCTION / "commands.ts").read_text(encoding="utf-8")
 class IntakeDocsTests(unittest.TestCase):
     def test_every_command_and_limit_in_the_function_is_in_the_doc(self) -> None:
         usages = re.findall(r'usage: "([^"]+)"', COMMANDS_TS)
-        self.assertEqual(len(usages), 12)  # ticket_file, ticket, slate, rule, retire, yes, no, rules, today, scoreboard, eli5, help
+        self.assertEqual(len(usages), 14)  # includes market and combine
         for usage in usages:
             self.assertIn(f"`{usage}`", DOC, usage)
 

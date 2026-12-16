@@ -55,3 +55,8 @@ Predictions and results are append-only for the runtime role. Schedule correctio
 The SQL verification checks all four PRORACLE tables, schema/table privileges, source-key uniqueness, safe failure-event constraints, append-only grants, and coexistence with same-named legacy tables in `public`. The current migration, rollback-only verifier, Data API smoke check, Security Advisor review, and full 84-test offline suite passed on 2026-10-15 in a fresh, isolated local Supabase project. The only smoke-test row was removed when that temporary database volume was deleted. No hosted or operator-owned deployment has been checked. Review the Supabase Security Advisor after applying the migrations to an operator-owned project.
 
 The long-ticket experiment migration (`20261211000000_proracle_experiment_freeze.sql`) adds six append-only tables (`experiment_switch_log`, `experiment_activation`, `experiment_slates`, `experiment_slate_legs`, `experiment_entries`, `experiment_entry_picks`) and the functions `proracle.write_experiment` and `proracle.experiment_switch_state`. It is proved with `supabase/tests/verify_experiment_freeze.sql` and undone with `supabase/tests/rollback_experiment_freeze.sql`. See [LONG_TICKET_EXPERIMENT.md](LONG_TICKET_EXPERIMENT.md).
+
+
+## Independent market paper study
+
+See [Market paper portfolios](MARKET_PORTFOLIOS.md) for the opt-in research protocol, permitted price use, rollout and pause instructions. Commands: `/market [off] [CONFIRM]` and `/combine [D n] [U n] [R n] [CONFIRM]`. Existing ticket and model rules are unchanged.

@@ -35,6 +35,8 @@ export interface RuleRecord {
   structure: RuleV1;
   source_text: string;
 }
+export type MarketRules = Partial<Record<"D" | "U" | "R", number>>;
+export interface MarketConfig { id: string; effectiveAt: string; updateId: number; rules: MarketRules }
 
 /** What a stored read is: a declared slip (arms frozen) or a slate (kept for testing models, nothing frozen). */
 export type ReadKind = "TICKET" | "SLATE";
@@ -177,6 +179,8 @@ export interface IntakeStore {
   /** Adds one read's tokens to the UTC day's totals. */
   addTokens(date: string, input: number, output: number): Promise<void>;
   audit(action: AuditAction, outcome: AuditOutcome, detail: string | null, updateId: number | null): Promise<void>;
+  marketConfig(): Promise<MarketConfig | null>;
+  setMarketConfig(updateId: number, rules: MarketRules): Promise<void>;
   /** Every rule in force (up to five arm B pick sets), oldest version first. */
   activeRules(): Promise<RuleRecord[]>;
   pendingRule(): Promise<RuleRecord | null>;
@@ -444,6 +448,16 @@ export class PostgrestStore implements IntakeStore {
       body: { update_id: updateId, action, outcome, detail: detail === null ? null : detail.slice(0, 200) },
       prefer: "return=minimal",
     });
+  }
+
+  async marketConfig(): Promise<MarketConfig | null> {
+    const rows = await this.rest("GET", "market_configs", { query: [["select", "id,effective_at,update_id,rules"], ["order", "effective_at.desc,id.desc"], ["limit", "1"]] });
+    const r = Array.isArray(rows) ? rows[0] as { id: string; effective_at: string; update_id: number; rules: MarketRules } | undefined : undefined;
+    return r ? { id: r.id, effectiveAt: r.effective_at, updateId: Number(r.update_id), rules: r.rules } : null;
+  }
+
+  async setMarketConfig(updateId: number, rules: MarketRules): Promise<void> {
+    await this.rest("POST", "market_configs", { body: { update_id: updateId, rules }, prefer: "return=minimal" });
   }
 
   private async oneRule(view: string): Promise<RuleRecord | null> {

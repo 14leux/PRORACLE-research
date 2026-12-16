@@ -296,7 +296,10 @@ class Hook(unittest.TestCase):
     def test_main_returns_the_experiment_exit_code(self) -> None:
         import inspect
 
-        self.assertRegex(inspect.getsource(legacy_review._main), r"return _experiment_step\(")
+        source = inspect.getsource(legacy_review._main)
+        self.assertIn("existing_code = _experiment_step(", source)
+        self.assertIn("market_code = _market_step(", source)
+        self.assertIn("return existing_code or market_code", source)
 
 
 class ScoreGaps(unittest.TestCase):
