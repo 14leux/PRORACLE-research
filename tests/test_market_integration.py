@@ -41,7 +41,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(len(p["fixture_ids"]), 15)
         self.assertEqual(p["prices"][0], [2.1, 3.4, 3.8])
         self.assertEqual(len(p["portfolio"]["entries"]), 8)
-        self.assertIn("Cutoff 11/15", output[0])
+        self.assertIn("Cutoff N-4: 11/15", output[0])
         self.assertEqual(run_market_freeze(store, INTAKE, output.append), {"market_exists": 1})
         self.assertEqual(len(output), 1)
 
@@ -97,6 +97,37 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(result["old_study"], 1)
         self.assertEqual(result["market_errors"], 1)
         self.assertEqual(result["ticket_exists"], 1)
+
+
+class CompactWiringTests(unittest.TestCase):
+    def test_new_ticket_created_and_fallbacks(self):
+        from tests import test_ticket_mode as tm
+        from proracle import ticket_mode
+        for outcome in ('created', 'off', 'error'):
+            with self.subTest(outcome=outcome):
+                class Shot(tm.FakeShotStore):
+                    experiment_freeze = True
+                    def market_config(self): return {}
+                store = Shot(tm.records())
+                sent = []
+                def freeze(_store, _intake, reply):
+                    self.assertEqual(len(store.appended), 1)
+                    if outcome == 'error': raise RuntimeError('private')
+                    if outcome == 'created':
+                        reply('compact confirmation /market')
+                        return {'market_created': 1}
+                    return {'market_off': 1}
+                with patch('proracle.ticket_mode.run_experiment_freeze', return_value={}), \
+                     patch('proracle.market_freeze.run_market_freeze', side_effect=freeze):
+                    result = ticket_mode.run_ticket_mode(store, tm.INTAKE, tm.NOW, sent.append)
+                self.assertEqual(len(sent), 1)
+                self.assertEqual('/market' in sent[0], outcome == 'created')
+                if outcome == 'error': self.assertEqual(result['market_errors'], 1)
+                store.exists = True
+                with patch('proracle.ticket_mode.run_experiment_freeze', return_value={}), \
+                     patch('proracle.market_freeze.run_market_freeze', return_value={'market_exists': 1}):
+                    ticket_mode.run_ticket_mode(store, tm.INTAKE, tm.NOW, sent.append)
+                self.assertEqual(len(sent), 1)
 
 
 if __name__ == "__main__":

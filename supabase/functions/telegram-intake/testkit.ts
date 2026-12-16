@@ -23,6 +23,7 @@ import type {
   MarketConfig,
   MarketRules,
 } from "./store.ts";
+import { StoreError } from "./store.ts";
 import type { RuleV1 } from "./rules.ts";
 import type { RejectedRow, TokenUsage, VisionResult } from "./vision.ts";
 import { type MenuEntry, type TelegramApi, TelegramError } from "./telegram.ts";
@@ -58,6 +59,8 @@ export class FakeStore implements IntakeStore {
   slate: SlateScoreRow | null = null;
   luck: LuckSnapshot | null = null;
   market: MarketConfig | null = null;
+  marketDetails: import("./store.ts").MarketPortfolioDetails | null = null;
+  marketDetailsAmbiguous = false;
   failOn: string | null = null;
   touched = 0;
 
@@ -158,6 +161,7 @@ export class FakeStore implements IntakeStore {
     this.market = { id: `market-${updateId}`, effectiveAt: NOW.toISOString(), updateId, rules: { ...rules } };
     return Promise.resolve();
   }
+  latestMarketPortfolio(id?: string) { if (this.failOn === "latestMarketPortfolio") throw new StoreError(404); this.guard("latestMarketPortfolio"); if (id && this.marketDetailsAmbiguous) return Promise.resolve("AMBIGUOUS" as const); return Promise.resolve(this.marketDetails && (!id || this.marketDetails.ticketId.toLowerCase().startsWith(id.toLowerCase())) ? this.marketDetails : null); }
 
   activeRules() {
     this.guard("activeRules");

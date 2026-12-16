@@ -221,6 +221,33 @@ const proposeRule: Route = async (c) => {
 
 const market: Route = async (c) => {
   const raw = (c.message.text ?? "").trim();
+  const detailCmd = raw.match(/^\/market(?:@\w+)?\s+details(?:\s+(\S+))?$/i);
+  if (detailCmd) {
+    const selector = detailCmd[1];
+    if (selector && !(/^[0-9a-f]{8}$/i.test(selector) || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selector))) {
+      await c.audit("VIEW", "REFUSED", "invalid market portfolio id");
+      return c.reply("Use /market details, /market details <8-character ID prefix>, or /market details <full UUID>.");
+    }
+    let detail;
+    try { detail = await c.deps.store.latestMarketPortfolio(selector); } catch (e) {
+      if (e instanceof StoreError) { await c.audit("VIEW", "ERROR", "market portfolio unavailable"); return c.reply("Market details are unavailable: portfolio storage is not initialized. Ask the maintainer to apply the market schema, then retry."); }
+      throw e;
+    }
+    if (detail === "AMBIGUOUS") { await c.audit("VIEW", "REFUSED", `ambiguous market portfolio ${selector}`); return c.reply("That ID prefix matches more than one stored portfolio. Use the full UUID."); }
+    await c.audit("VIEW", "OK", detail ? `market details ${detail.ticketId}` : "market details empty");
+    if (!detail) return c.reply(selector ? "No stored market portfolio matches that ID." : "No stored market portfolio yet.");
+    const lines = [`Market portfolio ${detail.ticketId} | config ${detail.configId}`, `Frozen ${detail.frozenAt} | ${detail.status}`, "Frozen fixture order:",
+      ...detail.fixtures.map((f,i)=>`${i+1}. ${f.home} – ${f.away}`), "Frozen lines (H=home, D=draw, A=away):"];
+    for (const [label, values] of [["Market",detail.entries],["Control",detail.control]] as const) {
+      lines.push(`${label}:`);
+      for (const [name, picks] of Object.entries(values)) {
+        lines.push(`${name}: ${[...picks].map((pick,i)=>`${i+1}:${pick}`).join(" ")}`);
+        if (label === "Market" && detail.scores[name] !== undefined) lines.push(`Score ${detail.scores[name]}/${picks.length}`);
+        if (label === "Control" && detail.controlScores[name] !== undefined) lines.push(`Score ${detail.controlScores[name]}/${picks.length}`);
+      }
+    }
+    return c.reply(lines.join("\n"));
+  }
   const m = raw.match(/^\/market(?:@\w+)?(?:\s+(off))?(?:\s+(CONFIRM))?$/i);
   if (!m) { await c.audit("VIEW", "REFUSED", "invalid market command"); return c.reply("Use /market to inspect, or /market off to preview disabling. Confirm with the exact /market off CONFIRM."); }
   if (!m[1]) {

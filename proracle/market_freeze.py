@@ -46,9 +46,10 @@ def run_market_freeze(store: Any, intake_id: str, reply: Callable[[str], None] |
     if result is None:
         return {"market_not_deployed": 1}
     if result == "CREATED" and reply is not None:
-        picks = "\n".join(f"{name}: {line}" for name, line in portfolio["entries"].items())
-        rules = ", ".join(f"{name}={config['rules'][name]}" for name in "DUR" if name in config["rules"])
-        reply(f"Paper portfolio {ticket.ticket_id[:8]} | config {config['id'][:8]} ({rules})\n"
-              f"{n} fixtures in upload order, H/D/A. Cutoff {n-4}/{n}.\n{picks}\n"
-              "Equal-size seeded control frozen. Research only.")
+        from math import ceil
+        names = ", ".join(portfolio["entries"])
+        reply(f"Paper portfolio {ticket.ticket_id[:8]} | config {config['id'][:8]}\n"
+              f"{n} fixtures; entries: {names}; equal-size control frozen.\n"
+              f"Cutoff N-4: {n-4}/{n}; 90% target: {ceil(.9*n)}/{n}.\n"
+              "Research only. Use /market details.")
     return {"market_" + result.lower(): 1}

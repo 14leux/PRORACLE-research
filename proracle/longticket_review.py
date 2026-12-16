@@ -92,6 +92,8 @@ def run_experiment_review(
 
 
 def _one(store, slate, now, send, dry_run, show, max_messages, send_attempts, sleep, summary) -> None:
+    from proracle.review import market_ticket_ids
+    market_enrolled = str(slate.get("ticket_id")) in market_ticket_ids(store)
     slate_id = str(slate["id"])
     summary["experiment_slates"] += 1
     if slate["latest_status"] == "EXCLUDED":
@@ -131,7 +133,7 @@ def _one(store, slate, now, send, dry_run, show, max_messages, send_attempts, sl
         elif decision.status == "EXCLUDED":
             text = excluded_message(slate_input.n, last_kickoff, str(decision.reason))
     if dry_run:
-        if text and show is not None and not slate["message_claimed"]:
+        if text and show is not None and not slate["message_claimed"] and not market_enrolled:
             show(text)
         return
     if changed:
@@ -143,7 +145,7 @@ def _one(store, slate, now, send, dry_run, show, max_messages, send_attempts, sl
             summary["experiment_revisions_written"] += 1
             if decision.status == "SETTLED" and slate["latest_status"] == "SETTLED":
                 summary["experiment_corrections"] += 1
-    if text is None or slate["message_claimed"]:
+    if market_enrolled or text is None or slate["message_claimed"]:
         return
     if decision is not None and decision.status == "SETTLED" and now < decision.settled_at + SETTLE_WAIT:
         summary["experiment_waiting"] += 1  # same hold as the legacy review: let a quick correction land first

@@ -37,6 +37,11 @@ export interface RuleRecord {
 }
 export type MarketRules = Partial<Record<"D" | "U" | "R", number>>;
 export interface MarketConfig { id: string; effectiveAt: string; updateId: number; rules: MarketRules }
+export interface MarketPortfolioDetails {
+  ticketId: string; configId: string; frozenAt: string; entries: Record<string, string>; control: Record<string, string>;
+  fixtures: { position: number; home: string; away: string }[]; status: string; scores: Record<string, number>;
+  controlScores: Record<string, number>;
+}
 
 /** What a stored read is: a declared slip (arms frozen) or a slate (kept for testing models, nothing frozen). */
 export type ReadKind = "TICKET" | "SLATE";
@@ -181,6 +186,7 @@ export interface IntakeStore {
   audit(action: AuditAction, outcome: AuditOutcome, detail: string | null, updateId: number | null): Promise<void>;
   marketConfig(): Promise<MarketConfig | null>;
   setMarketConfig(updateId: number, rules: MarketRules): Promise<void>;
+  latestMarketPortfolio(id?: string): Promise<MarketPortfolioDetails | null | "AMBIGUOUS">;
   /** Every rule in force (up to five arm B pick sets), oldest version first. */
   activeRules(): Promise<RuleRecord[]>;
   pendingRule(): Promise<RuleRecord | null>;
@@ -458,6 +464,29 @@ export class PostgrestStore implements IntakeStore {
 
   async setMarketConfig(updateId: number, rules: MarketRules): Promise<void> {
     await this.rest("POST", "market_configs", { body: { update_id: updateId, rules }, prefer: "return=minimal" });
+  }
+
+  async latestMarketPortfolio(id?: string): Promise<MarketPortfolioDetails | null | "AMBIGUOUS"> {
+    let query: Query;
+    if (id === undefined) query = [["select", "ticket_id,config_id,frozen_at,fixture_ids,portfolio"], ["order", "created_at.desc"], ["limit", "1"]];
+    else if (/^[0-9a-f]{8}$/i.test(id)) query = [["select", "ticket_id,config_id,frozen_at,fixture_ids,portfolio"], ["ticket_id", `gte.${id}-0000-0000-0000-000000000000`], ["ticket_id", `lte.${id}-ffff-ffff-ffff-ffffffffffff`], ["order", "ticket_id.asc"], ["limit", "2"]];
+    else query = [["select", "ticket_id,config_id,frozen_at,fixture_ids,portfolio"], ["ticket_id", `eq.${id}`], ["limit", "1"]];
+    const rows = await this.rest("GET", "market_portfolios", { query });
+    if (Array.isArray(rows) && rows.length > 1) return "AMBIGUOUS";
+    if (!Array.isArray(rows) || !rows.length) return null;
+    const p = rows[0] as { ticket_id: string; config_id: string; frozen_at: string; fixture_ids: string[]; portfolio: { entries?: Record<string,string>; control?: Record<string,string> } };
+    // Read positions from the immutable frozen portfolio, not the current ticket view.
+    const ids = p.fixture_ids;
+    const [settled, fs] = await Promise.all([
+      this.rest("GET", "market_settlements", { query: [["select", "revision,summary"], ["ticket_id", `eq.${p.ticket_id}`], ["order", "revision.desc"], ["limit", "1"]] }),
+      ids.length ? this.rest("GET", "fixtures", { query: [["select", "id,home_team,away_team"], ["id", `in.(${ids.join(",")})`]] }) : [],
+    ]);
+    const names = new Map((Array.isArray(fs) ? fs as {id:string;home_team:string;away_team:string}[] : []).map(x=>[x.id,x]));
+    const summary = (Array.isArray(settled) && settled.length ? (settled[0] as {summary?: {status?:string;score?:{scores?:Record<string,number>;control_scores?:Record<string,number>}}}).summary : undefined);
+    return { ticketId:p.ticket_id, configId:p.config_id, frozenAt:p.frozen_at,
+      entries:p.portfolio?.entries ?? {}, control:p.portfolio?.control ?? {},
+      fixtures:ids.map((id,index)=>({position:index+1,home:names.get(id)?.home_team ?? "?",away:names.get(id)?.away_team ?? "?"})),
+      status:summary?.status ?? "PENDING", scores:summary?.score?.scores ?? {}, controlScores:summary?.score?.control_scores ?? {} };
   }
 
   private async oneRule(view: string): Promise<RuleRecord | null> {

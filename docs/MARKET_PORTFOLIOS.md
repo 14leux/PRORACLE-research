@@ -9,6 +9,8 @@ After the migration and code are released, use the existing operator-only Telegr
 | Command | Purpose |
 | --- | --- |
 | `/market` | Show current settings |
+| `/market details` | Inspect the latest stored portfolio, every frozen line and its current settlement |
+| `/market details ID` | Inspect an earlier portfolio by the eight-hex-digit ID shown in its report (or full UUID) |
 | `/combine D U R` | Preview the default three changes per group |
 | `/combine D 3 U 3 R 3 CONFIRM` | Enroll future eligible ticket uploads |
 | `/combine D=2 U=4` | Preview a different complete configuration; omitted groups are disabled |
@@ -31,7 +33,7 @@ Market picks the largest normalized reciprocal price, with fixed H, D, A tie ord
 
 Normalize reciprocal prices by their sum. Rank ties by original upload position. Reserve D then U then R, even for combinations omitting an earlier group. For the default, freeze Market, D, U, D+U, R, D+R, U+R, D+U+R. Also freeze a matched control with the same entry count and group sizes. Its pool consists of the tightest top-two gaps for the total number of changes, replacing the least-tight draw favourites with the next-tightest team favourites when necessary. A deterministic shuffle, seeded from the sorted fixture IDs and design version, allocates team favourites to D then U and remaining positions to R. The frozen lines, prices, seed and config reference are stored, with no recalculation after results.
 
-The bot sends the H/D/A sequences in upload order for newly frozen portfolios. The primary stored evidence is the database record. If that reply cannot be sent, the job reports failure and the portfolio remains frozen. Identical intake replay does not send a second freeze message.
+For enrolled uploads, the bot sends one short freeze confirmation showing the number of fixtures, lines and target. Use /market details to inspect the stored H/D/A sequences in upload order and compare every combination. Original ticket and long-ticket study data still persist. The primary stored evidence is the database record. If that reply cannot be sent, the job reports failure and the portfolio remains frozen. Identical intake replay does not send a second freeze message.
 
 ## Evaluation
 
@@ -39,7 +41,7 @@ Score each whole line against accepted final results for all original positions.
 
 Report the best single entry, the unchanged market, the matched random portfolio, and the four-entry D+U subset (where present). Qualification means at least N-4 correct. The 90% threshold is ceil(0.9N). Compare the count of settled cards reaching each threshold with its denominator. Comparing portfolios with different entry counts is a coverage comparison; the equal-sized control is the primary placement comparison. A larger portfolio has an advantage from having more lines. No performance guarantee, profit claim or financial return calculation follows from these paper scores. Review after 30 frozen cards and after the final pending card resolves. Earlier exploratory cards informed the design and are not prospective evidence.
 
-The scheduled review sends a per-card final or correction, including cumulative results for that config. Freeze and final sends are independent of the existing study. The final message claim is written before sending, so an ambiguous send cannot automatically duplicate. Investigate a job failure or a SENDING/ALERTED state without SENT using the stored score and Telegram history. The review can be run locally with `python -m proracle.review --dry-run --show-text` to inspect unsent reports without writes (private terminal only). Do not publish identifiers or picks in public logs.
+The scheduled review sends one compact per-card final or correction for a market-enrolled card with its best complete combination (ties named), market and matched-control results, qualification and 90% target, and cohort progress. Separate old per-card notices are omitted for successfully enrolled cards; their scores and evidence still persist. Other cards keep their original notifications, and the existing Monday weekly review continues. The final message claim is written before sending, so an ambiguous send cannot automatically duplicate. Investigate a job failure or a SENDING/ALERTED state without SENT using the stored score and Telegram history. The review can be run locally with `python -m proracle.review --dry-run --show-text` to inspect unsent reports without writes (private terminal only). Do not publish identifiers or picks in public logs.
 
 ## Release checklist
 

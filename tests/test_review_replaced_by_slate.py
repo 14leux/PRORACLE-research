@@ -119,6 +119,41 @@ class ReplacedBySlateTests(tr.unittest.TestCase):
         self.assertEqual((summary["replaced_by_slate"], sent), (0, []))
 
 
+class MarketReplacementTests(unittest.TestCase):
+    def test_lookup_failure_allows_independent_steps_and_returns_failure(self):
+        from proracle import review
+        env = {'SUPABASE_URL': 'https://example.invalid', 'SUPABASE_SERVICE_KEY': 'test'}
+        with patch('proracle.supabase_adapter.SupabaseRESTStore', return_value=object()), \
+             patch('proracle.review.run_review', side_effect=review.MarketLookupError()), \
+             patch('proracle.review._experiment_step', return_value=0) as experiment, \
+             patch('proracle.review._market_step', return_value=0) as market:
+            self.assertEqual(review.main(['--dry-run'], env), 4)
+        experiment.assert_called_once()
+        market.assert_called_once()
+
+    def test_mixed_tickets_are_recorded_but_only_old_is_sent(self):
+        a, b = tr.make_ticket(1), tr.make_ticket(2)
+        class MarketStore(SlateStore):
+            def market_portfolios(self): return [{'ticket_id': b['header']['id']}]
+        store = MarketStore([a, b], slate_tickets=[b['header']['id']])
+        settled(store, [a, b])
+        summary, sent, _ = tr.run(store)
+        self.assertEqual((summary['reviewed'], summary['sent'], len(sent)), (2, 1, 1))
+        self.assertEqual({r[0] for r in store.appended}, {a['header']['id'], b['header']['id']})
+        _, sent_again, _ = tr.run(store)
+        self.assertEqual(sent_again, [])
+
+    def test_unknown_membership_defers_without_claim(self):
+        from proracle.review import MarketLookupError
+        t = tr.make_ticket(1)
+        class Broken(SlateStore):
+            def market_portfolios(self): raise RuntimeError('private')
+        store = Broken([t])
+        settled(store, [t])
+        with self.assertRaises(MarketLookupError): tr.run(store)
+        self.assertEqual(store.appended, [])
+
+
 def url_of(net, needle):
     return [unquote(r.full_url) for r in net.requests if needle in r.full_url]
 

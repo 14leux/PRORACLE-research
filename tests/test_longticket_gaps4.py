@@ -294,12 +294,15 @@ class Hook(unittest.TestCase):
         self.assertIn("complete (dry-run)", out.getvalue())
 
     def test_main_returns_the_experiment_exit_code(self) -> None:
-        import inspect
+        env = {"SUPABASE_URL": "https://example.invalid", "SUPABASE_SERVICE_KEY": "test"}
+        with patch("proracle.supabase_adapter.SupabaseRESTStore", return_value=object()), \
+             patch.object(legacy_review, "run_review", return_value={}), \
+             patch.object(legacy_review, "_experiment_step", return_value=4) as experiment, \
+             patch.object(legacy_review, "_market_step", return_value=0) as market:
+            self.assertEqual(legacy_review.main(["--dry-run"], env), 4)
+        experiment.assert_called_once()
+        market.assert_called_once()
 
-        source = inspect.getsource(legacy_review._main)
-        self.assertIn("existing_code = _experiment_step(", source)
-        self.assertIn("market_code = _market_step(", source)
-        self.assertIn("return existing_code or market_code", source)
 
 
 class ScoreGaps(unittest.TestCase):

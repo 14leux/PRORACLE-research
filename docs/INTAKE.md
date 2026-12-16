@@ -170,4 +170,4 @@ The write-ticket migration (`20261210000000_proracle_write_ticket.sql`) adds one
 
 ## Independent market paper study
 
-See [Market paper portfolios](MARKET_PORTFOLIOS.md) for the opt-in research protocol, permitted price use, rollout and pause instructions. Commands: `/market [off] [CONFIRM]` and `/combine [D n] [U n] [R n] [CONFIRM]`. Existing ticket and model rules are unchanged.
+See [Market paper portfolios](MARKET_PORTFOLIOS.md) for the opt-in research protocol, permitted price use, rollout and pause instructions. Commands: `/market [details [ID]|off [CONFIRM]]` and `/combine [D n] [U n] [R n] [CONFIRM]`. Existing ticket and model rules are unchanged. Market-enrolled cards receive one compact freeze and final report; /market details displays the stored frozen lines and scores.

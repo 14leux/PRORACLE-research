@@ -75,7 +75,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     summary: "Show every active rule and any proposal or retirement waiting for YES.",
     menu: "Show the active rules",
   },
-  { name: "market", usage: "/market [off] [CONFIRM]", summary: "Inspect market rules or confirm turning them off.", menu: "Inspect or turn off market rules" },
+  { name: "market", usage: "/market [details [ID]|off [CONFIRM]]", summary: "Inspect market rules. /market details shows frozen lines and scores (latest or selected ID); /market off previews or confirms disabling.", menu: "Market rules or latest portfolio" },
   { name: "combine", usage: "/combine [D n] [U n] [R n] [CONFIRM]", summary: "Set complete market rules; counts 1–5, default 3.", menu: "Preview or confirm market configuration" },
   {
     name: "today",
