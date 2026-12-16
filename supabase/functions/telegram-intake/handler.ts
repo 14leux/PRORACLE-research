@@ -30,7 +30,7 @@ import { buildEli5, marginPoints } from "./eli5.ts";
 import { eli5LuckLines, type LuckSnapshot, rulesLuckLines, scoreboardLuckLines } from "./luck.ts";
 import { buildAliases, MATCH_WINDOW_MS, matchRows, type MatchedRow, seedAliases } from "./matching.ts";
 import { canonicalRule, describeRule, parseRule } from "./rules.ts";
-import type { AuditAction, AuditOutcome, DayUsage, IntakeStore, ReadKind, RuleRecord, ScoreRow, StoredRead, UpdateKind } from "./store.ts";
+import { StoreError, type AuditAction, type AuditOutcome, type DayUsage, type IntakeStore, type ReadKind, type RuleRecord, type ScoreRow, type StoredRead, type UpdateKind, type MarketRules } from "./store.ts";
 import { splitMessage, TelegramError, type TelegramApi } from "./telegram.ts";
 
 export interface Deps {
@@ -167,6 +167,24 @@ const help: Route = async (c) => {
 
 const proposeRule: Route = async (c) => {
   const raw = (c.message.text ?? "").replace(/^\/rule(@\w+)?/i, "");
+  const shortcut = raw.trim().match(/^create\s+([DUR])\s+(market_draw_ratio|market_margin|runner_up)\s+([1-5])(?:\s+exclude\s+([DUR](?:\s*,\s*[DUR])*))?$/i);
+  if (shortcut) {
+    const arm = shortcut[1].toUpperCase();
+    const all: Record<string, string> = { D: "market_draw_ratio", U: "market_margin", R: "runner_up" };
+    if (all[arm] !== shortcut[2].toLowerCase()) {
+      await c.audit("RULE_PROPOSED", "REFUSED", "market shortcut mismatch");
+      return c.reply(`That shortcut does not match arm ${arm}. Use /rule create D market_draw_ratio 3, /rule create U market_margin 3 exclude D, or /rule create R runner_up 3 exclude D,U. These are previews; /combine sets the complete configuration.`);
+    }
+    const conf: Record<string, string> = { [arm]: shortcut[3] };
+    const exclusion = shortcut[4]?.toUpperCase().replace(/\s/g, "").split(",") ?? [];
+    if (new Set(exclusion).size !== exclusion.length || exclusion.includes(arm)) {
+      await c.audit("RULE_PROPOSED", "REFUSED", "invalid market shortcut exclusions");
+      return c.reply("Exclusions must be distinct other arms. These shortcuts only preview syntax; /combine sets the complete configuration.");
+    }
+    const command = `/combine ${["D", "U", "R"].filter((x) => x === arm || !exclusion.includes(x)).map((x) => `${x} ${conf[x] ?? "3"}`).join(" ")}`;
+    await c.audit("VIEW", "OK", "market shortcut preview");
+    return c.reply(`Stateless preview for arm ${arm}. Combine sets the complete configuration.\n${command}`);
+  }
   if (raw.length > MAX_RULE_TEXT_CHARS + 20) {
     await c.audit("RULE_PROPOSED", "REFUSED", "too long");
     return c.reply(`Keep a rule under ${MAX_RULE_TEXT_CHARS} characters.`);
@@ -199,6 +217,65 @@ const proposeRule: Route = async (c) => {
       `Nothing changes until you reply YES (it waits ${PENDING_RULE_MINUTES} minutes). Reply NO to cancel. ` +
       `${active.length} of ${MAX_ACTIVE_RULES} rule slots are in use.`,
   );
+};
+
+const market: Route = async (c) => {
+  const raw = (c.message.text ?? "").trim();
+  const m = raw.match(/^\/market(?:@\w+)?(?:\s+(off))?(?:\s+(CONFIRM))?$/i);
+  if (!m) { await c.audit("VIEW", "REFUSED", "invalid market command"); return c.reply("Use /market to inspect, or /market off to preview disabling. Confirm with the exact /market off CONFIRM."); }
+  if (!m[1]) {
+    let config;
+    try { config = await c.deps.store.marketConfig(); } catch (e) {
+      if (e instanceof StoreError) { await c.audit("VIEW", "ERROR", "market_configs unavailable"); return c.reply("Market controls are not initialized: market_configs is unavailable. Ask the maintainer to apply the market config schema, then retry."); }
+      throw e;
+    }
+    await c.audit("VIEW", "OK", "market status");
+    return c.reply(config?.rules && Object.keys(config.rules).length
+      ? `Market configuration is on: ${(["D", "U", "R"] as const).filter((k) => k in config.rules).map((k) => `${k}=${config.rules[k]}`).join(" ")}. It applies to future tickets; current ticket configurations stay frozen.`
+      : "Market configuration is off. No configuration row exists yet.");
+  }
+  if (!m[2]) { await c.audit("VIEW", "OK", "market off preview"); return c.reply("Preview: turn market configuration off for future tickets. Confirm exactly with /market off CONFIRM."); }
+  try { await c.deps.store.setMarketConfig(c.updateId, {}); } catch (e) {
+    if (e instanceof StoreError) { await c.audit("VIEW", "ERROR", "market_configs unavailable"); return c.reply("Could not change market configuration: market_configs is unavailable or rejected the write. Ask the maintainer to apply the schema, then retry."); }
+    throw e;
+  }
+  await c.audit("VIEW", "OK", "market off");
+  await c.reply("Market configuration is off for future tickets. Current ticket configurations stay frozen.");
+};
+
+const combine: Route = async (c) => {
+  const raw = (c.message.text ?? "").trim();
+  const m = raw.match(/^\/combine(?:@\w+)?(?:\s+(.*))?$/i);
+  const args = (m?.[1] ?? "").trim().split(/\s+/).filter(Boolean).flatMap((token) => token.includes("=") ? token.split("=") : [token]);
+  const confirm = args.at(-1)?.toUpperCase() === "CONFIRM";
+  if (confirm) args.pop();
+  let config: MarketRules = {};
+  const armsOnly = args.length > 0 && args.every((x) => /^[DUR]$/i.test(x));
+  if (armsOnly && new Set(args.map((x) => x.toUpperCase())).size === args.length) {
+    for (const x of args) config[x.toUpperCase() as "D" | "U" | "R"] = 3;
+  }
+  let bad = (armsOnly && new Set(args.map((x) => x.toUpperCase())).size !== args.length) || (!armsOnly && args.length % 2 !== 0);
+  for (let i = 0; i < args.length && !bad && !armsOnly; i += 2) {
+    const key = args[i].toUpperCase(), n = Number(args[i + 1]);
+    if (!(key === "D" || key === "U" || key === "R") || key in config || !Number.isInteger(n) || n < 1 || n > 5) bad = true;
+    else config[key] = n;
+  }
+  if (!args.length) config = { D: 3, U: 3, R: 3 };
+  if (bad) { await c.audit("VIEW", "REFUSED", "invalid combine config"); return c.reply("Use /combine D 2 U 4 or /combine D=2 U=4 (counts 1–5, each arm once). Omit all arms for defaults D=3 U=3 R=3."); }
+  const canonical = (["D", "U", "R"] as const).filter((k) => k in config).map((k) => `${k} ${config[k]}`).join(" ");
+  if (!confirm) { await c.audit("VIEW", "OK", "market combine preview"); return c.reply(`Preview complete configuration: ${canonical || "off"}. This applies to future tickets; current ticket configurations stay frozen. Confirm exactly with /combine ${canonical || ""} CONFIRM`.trim()); }
+  let current;
+  try { current = await c.deps.store.marketConfig(); } catch (e) {
+    if (e instanceof StoreError) { await c.audit("VIEW", "ERROR", "market_configs unavailable"); return c.reply("Market controls are not initialized: market_configs is unavailable. Ask the maintainer to apply the market config schema, then retry."); }
+    throw e;
+  }
+  const same = (["D", "U", "R"] as const).every((key) => current?.rules[key] === config[key]);
+  if (!same) try { await c.deps.store.setMarketConfig(c.updateId, config); } catch (e) {
+    if (e instanceof StoreError) { await c.audit("VIEW", "ERROR", "market_configs unavailable"); return c.reply("Could not change market configuration: market_configs is unavailable or rejected the write. Ask the maintainer to apply the schema, then retry."); }
+    throw e;
+  }
+  await c.audit("VIEW", "OK", same ? "market config unchanged" : "market config set");
+  await c.reply(same ? "That market configuration is already active; no duplicate activation was created." : `Market configuration set: ${canonical || "off"}. It applies to future tickets; current ticket configurations stay frozen.`);
 };
 
 const yes: Route = async (c) => {
@@ -712,6 +789,8 @@ export const ROUTES: Record<string, Route> = {
   yes,
   no,
   rules,
+  market,
+  combine,
   ticket: answerKind("TICKET"),
   slate: answerKind("SLATE"),
   today,

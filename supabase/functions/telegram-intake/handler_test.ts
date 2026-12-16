@@ -90,6 +90,39 @@ Deno.test("the Telegram menu lists exactly the slash commands, each one routable
   assert.ok(!MENU.some((m) => ["yes", "no", "ticket_file"].includes(m.command)));
 });
 
+Deno.test("market controls preview, confirm once, inspect, and reject invalid or repeated activation", async () => {
+  const k = makeKit();
+  const market = () => k.store.market as { rules: Record<string, number>; updateId: number } | null;
+  await post(k, textMessage("/combine D=2 U=4"));
+  assert.match(k.tg.texts, /Confirm exactly with \/combine D 2 U 4 CONFIRM/);
+  assert.equal(k.store.market, null);
+  await post(k, textMessage("/combine D 2 U 4 CONFIRM"));
+  assert.deepEqual(market()?.rules, { D: 2, U: 4 });
+  const activationId = market()?.updateId;
+  const active = market();
+  if (active) active.rules = { U: 4, D: 2 }; // JSONB ordering may differ
+  await post(k, textMessage("/combine U 4 D 2 CONFIRM"));
+  assert.equal(market()?.updateId, activationId); // no duplicate row on same configuration
+  await post(k, textMessage("/market"));
+  assert.match(k.tg.texts, /D=2 U=4/);
+  await post(k, textMessage("/combine D 0 CONFIRM"));
+  assert.deepEqual(market()?.rules, { D: 2, U: 4 });
+  await post(k, textMessage("/market off"));
+  assert.equal(Object.keys(market()?.rules ?? {}).length, 2);
+  await post(k, textMessage("/market off CONFIRM"));
+  assert.deepEqual(market()?.rules, {});
+  await post(k, textMessage("/combine CONFIRM"));
+  assert.deepEqual(market()?.rules, { D: 3, U: 3, R: 3 });
+});
+
+Deno.test("market /rule shortcuts are stateless previews with exact full-config commands", async () => {
+  const k = makeKit();
+  await post(k, textMessage("/rule create R runner_up 3 exclude D,U"));
+  assert.match(k.tg.texts, /\/combine R 3/);
+  assert.match(k.tg.texts, /complete configuration/);
+  assert.equal(k.store.pending, null);
+});
+
 Deno.test("the function keeps Telegram's menu equal to MENU: once per instance, only for the operator, after the reply", async () => {
   const kit = makeKit();
   await post(kit, textMessage("/help", { updateId: 7001 }));

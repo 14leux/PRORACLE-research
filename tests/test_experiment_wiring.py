@@ -486,11 +486,12 @@ class MigrationContract(unittest.TestCase):
         self.assertIn("20261211000000_proracle_experiment_freeze.sql", names)
         # freeze, then settlement (Goal 4), then the weekly send log (DECISION 280); nothing else sits between them
         self.assertEqual(
-            names[-3:],
+            names[-4:],
             [
                 "20261211000000_proracle_experiment_freeze.sql",
                 "20261212000000_proracle_experiment_settlement.sql",
                 "20261213000000_proracle_experiment_weekly_log.sql",
+                "20261216000000_proracle_market_portfolios.sql",
             ],
         )
 

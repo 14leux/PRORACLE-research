@@ -66,10 +66,11 @@ _TABLES = frozenset(
         "experiment_slate_messages",
         # The weekly message's insert-only send log (migration 20261213000000).
         "experiment_weekly_log",
+        "market_configs", "market_portfolios", "market_settlements", "market_messages",
     }
 )
 # Database functions the adapter may call (migrations 20261210000000 and 20261211000000). Anything else is refused.
-_FUNCTIONS = frozenset({"write_ticket", "write_experiment", "write_experiment_settlement"})
+_FUNCTIONS = frozenset({"write_ticket", "write_experiment", "write_experiment_settlement", "write_market_portfolio"})
 _CANDIDATE_FIXTURE = "fixture:fixtures!predictions_fixture_id_fkey(competition_id,competition_name,status)"
 # Insert, and quietly keep the row that is already there when the key already exists.
 _IGNORE_DUPLICATES = "resolution=ignore-duplicates,return=minimal"
@@ -1625,6 +1626,64 @@ class SupabaseRESTStore:
                 return False
             raise
         return True
+
+    # Independent market-paper study. Missing migration is a safe no-op.
+    def market_config(self) -> Mapping[str, Any] | None:
+        try:
+            value, _ = self._request("GET", "market_configs", query=(
+                ("select", "id,effective_at,rules"), ("order", "effective_at.desc,id.desc"), ("limit", "1")))
+        except SupabaseStoreError as error:
+            if error.http_status == 404:
+                return None
+            raise
+        rows = self._rows(value)
+        return rows[0] if rows else None
+
+    def write_market_portfolio(self, payload: Mapping[str, Any]) -> str | None:
+        try:
+            outcome = self._rpc("write_market_portfolio", {"p_payload": payload})
+        except SupabaseStoreError as error:
+            if error.http_status == 404 and error.db_code == _NO_FUNCTION_CODE:
+                return None
+            raise
+        if outcome not in ("CREATED", "EXISTS", "OFF", "REPEAT", "FULL", "LATE"):
+            raise SupabaseStoreError()
+        return str(outcome)
+
+    def _market_rows(self, table: str, order: str) -> list[Mapping[str, Any]] | None:
+        try:
+            return self._fetch_all(table, (("select", "*"), ("order", order)))
+        except SupabaseStoreError as error:
+            if error.http_status == 404:
+                return None
+            raise
+
+    def market_portfolios(self) -> list[Mapping[str, Any]] | None:
+        # Off stops enrollment; previously frozen lines still receive final reviews.
+        return self._market_rows("market_portfolios", "created_at.asc,ticket_id.asc")
+
+    def market_settlements(self) -> list[Mapping[str, Any]] | None:
+        return self._market_rows("market_settlements", "ticket_id.asc,revision.asc")
+
+    def market_messages(self) -> list[Mapping[str, Any]] | None:
+        return self._market_rows("market_messages", "ticket_id.asc,revision.asc,state.asc")
+
+    def _append_market_row(self, table: str, payload: Mapping[str, Any]) -> bool:
+        try:
+            self._request("POST", table, payload=payload, prefer="return=minimal")
+        except SupabaseStoreError as error:
+            if error.http_status == 409:
+                return False
+            raise
+        return True
+
+    def append_market_settlement(self, ticket_id: str, revision: int, result_key: str, summary: Mapping) -> bool:
+        return self._append_market_row("market_settlements", {
+            "ticket_id": ticket_id, "revision": revision, "result_key": result_key, "summary": summary})
+
+    def record_market_message(self, ticket_id: str, revision: int, state: str) -> bool:
+        return self._append_market_row("market_messages", {
+            "ticket_id": ticket_id, "revision": revision, "state": state})
 
     def experiment_rows(self, ticket_id: str) -> Mapping[str, Any] | None:
         """The stored experiment rows of one ticket (slate, legs, entries, picks), for checks and reports."""

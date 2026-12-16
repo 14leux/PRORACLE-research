@@ -33,7 +33,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: "ticket_file",
     usage: "send a photo, an image file (PNG, JPEG, WebP) or a PDF of fixtures",
     summary:
-      `Put the word ticket or slate in the caption and I read it as that. Without one I ask which it is and read nothing yet. A ticket (up to ${MAX_FIXTURES} rows) is matched to stored fixtures, then arms A, B and C are frozen before kickoff and I reply here. A slate (up to ${SLATE_MAX_ROWS} rows) is matched and stored for testing models, with nothing frozen.`,
+      `Use a caption: ticket or slate; otherwise I ask. Tickets (up to ${MAX_FIXTURES} rows) freeze arms A, B and C before kickoff. Slates (up to ${SLATE_MAX_ROWS} rows) are stored for testing, with no frozen picks.`,
   },
   {
     name: "ticket",
@@ -75,6 +75,8 @@ export const COMMANDS: readonly CommandSpec[] = [
     summary: "Show every active rule and any proposal or retirement waiting for YES.",
     menu: "Show the active rules",
   },
+  { name: "market", usage: "/market [off] [CONFIRM]", summary: "Inspect market rules or confirm turning them off.", menu: "Inspect or turn off market rules" },
+  { name: "combine", usage: "/combine [D n] [U n] [R n] [CONFIRM]", summary: "Set complete market rules; counts 1–5, default 3.", menu: "Preview or confirm market configuration" },
   {
     name: "today",
     usage: "/today",
@@ -106,9 +108,9 @@ export const MENU: readonly { readonly command: string; readonly description: st
 /** Things this bot will not do, listed in /help and covered by a test. */
 export const CANNOT: readonly string[] = [
   "Change the model or arm A.",
-  "Put odds into arm A or arm C (odds are used only by arm B and the market comparison).",
+  "Put odds into arm A or arm C.",
   "Give stake, bankroll or profit advice.",
-  "Apply a rule change without a YES from you (starting or stopping a rule).",
+  "Apply an arm B rule change without a YES from you.",
   "Act for any other chat.",
 ];
 

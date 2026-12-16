@@ -42,9 +42,9 @@ Everything below comes from one list in `supabase/functions/telegram-intake/comm
 **What it cannot do:**
 
 - Change the model or arm A.
-- Put odds into arm A or arm C (odds are used only by arm B and the market comparison).
+- Put odds into arm A or arm C.
 - Give stake, bankroll or profit advice.
-- Apply a rule change without a YES from you (starting or stopping a rule).
+- Apply an arm B rule change without a YES from you.
 - Act for any other chat.
 
 ## Rules for arm B
@@ -166,3 +166,8 @@ The window and ticket views migration (`20261202000000_proracle_window_ticket_vi
 The luck snapshot migration (`20261206000000_proracle_luck_snapshots.sql`) adds one append-only table, `proracle.luck_snapshots`, read by the intake function for `/rules`, `/scoreboard` and `/eli5` and written by `python -m proracle.luck_snapshot` from the Ticket review workflow. It is proved with `supabase/tests/verify_luck_snapshots.sql` and `supabase/tests/luck_snapshots_catalog_fingerprint.sql`, and its rollback `supabase/tests/rollback_luck_snapshots.sql` drops only that table and refuses when it holds rows (add `-v allow_data_loss=1`; snapshots can be worked out again). The function copes with no row and with an unreadable one; its tests are `luck_test.ts`. Same order: migration first, then merge, then redeploy.
 
 The write-ticket migration (`20261210000000_proracle_write_ticket.sql`) adds one function, `proracle.write_ticket`, so a ticket, its fixtures and its picks are written in one transaction, and an interrupted write can no longer leave a half-written ticket that a retry mistakes for a finished one. It is `SECURITY INVOKER` and executable only by `proracle_runtime` and `service_role`; it is proved with `supabase/tests/verify_write_ticket.sql`, and its rollback `supabase/tests/rollback_write_ticket.sql` drops only the function (details in [TICKETS.md](TICKETS.md)). Order: apply the migration first, then merge and deploy the code. Code that runs before the migration falls back to the old three writes (only when the database says the function does not exist), and an old writer keeps working after it.
+
+
+## Independent market paper study
+
+See [Market paper portfolios](MARKET_PORTFOLIOS.md) for the opt-in research protocol, permitted price use, rollout and pause instructions. Commands: `/market [off] [CONFIRM]` and `/combine [D n] [U n] [R n] [CONFIRM]`. Existing ticket and model rules are unchanged.

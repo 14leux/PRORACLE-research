@@ -20,6 +20,8 @@ import type {
   WindowRow,
   TicketSummary,
   UpdateKind,
+  MarketConfig,
+  MarketRules,
 } from "./store.ts";
 import type { RuleV1 } from "./rules.ts";
 import type { RejectedRow, TokenUsage, VisionResult } from "./vision.ts";
@@ -55,6 +57,7 @@ export class FakeStore implements IntakeStore {
   hits: TicketHitRow[] = [];
   slate: SlateScoreRow | null = null;
   luck: LuckSnapshot | null = null;
+  market: MarketConfig | null = null;
   failOn: string | null = null;
   touched = 0;
 
@@ -146,6 +149,13 @@ export class FakeStore implements IntakeStore {
   audit(action: AuditAction, outcome: AuditOutcome, detail: string | null, updateId: number | null): Promise<void> {
     this.touched++;
     this.audits.push({ action, outcome, detail, updateId });
+    return Promise.resolve();
+  }
+
+  marketConfig(): Promise<MarketConfig | null> { this.guard("marketConfig"); return Promise.resolve(this.market); }
+  setMarketConfig(updateId: number, rules: MarketRules): Promise<void> {
+    this.guard("setMarketConfig");
+    this.market = { id: `market-${updateId}`, effectiveAt: NOW.toISOString(), updateId, rules: { ...rules } };
     return Promise.resolve();
   }
 

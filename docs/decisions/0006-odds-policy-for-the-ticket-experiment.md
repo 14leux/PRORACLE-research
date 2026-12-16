@@ -3,6 +3,8 @@
 - **Status:** Accepted when merged together with the CONTRIBUTING and docstring wording below.
 - **Date:** 2026-12-10
 
+[Decision 0007](0007-market-paper-portfolios.md) extends item 1 for a separate opt-in paper study. The original experiment remains unchanged.
+
 ## Context
 
 [CONTRIBUTING.md](../../CONTRIBUTING.md) says odds must not become prediction inputs, and the Telegram intake stores odds from the operator's own screenshots. The ticket experiment ([LONG_TICKET_EXPERIMENT.md](../LONG_TICKET_EXPERIMENT.md)) adds a second use: an entry that changes a few picks to the priced underdog, and a random comparison on the same legs. CONTRIBUTING requires a separately reviewed research design for any such use. This record is that review. The experiment itself is written down before any data exists.

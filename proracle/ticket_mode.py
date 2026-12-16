@@ -5,7 +5,8 @@ active rule sets, computes arm A (the rating model's pick), arm C (draw-score-v1
 set per active rule (up to five); writes them append-only before every kickoff in the existing ticket
 tables; and replies on Telegram. Odds are used only by a rule's odds-disagreement basis, by the
 Underdogs paper entry of the long-ticket experiment and its random comparison, by the market comparison
-line in the reply and by market benchmarks (decision 0006); never by arm A, arm C or any prediction.
+line in the reply and by market benchmarks (decision 0006), plus the isolated opt-in market paper
+study (decision 0007). Never use them for arm A, arm C or any model prediction.
 No stakes, no profit claims.
 
 The same inputs always give the same ticket: ties break on the fixture id and the ticket id is
@@ -255,7 +256,7 @@ class ShotStore:
     def append_ticket(self, ticket: Ticket) -> None: ...
 
 
-def _freeze_experiment(store: Any, intake_id: str, summary: dict[str, int]) -> None:
+def _freeze_experiment(store: Any, intake_id: str, summary: dict[str, int], reply=None) -> None:
     """The long-ticket experiment step, from the persisted ticket and its stored freeze time (never from now).
 
     It runs after a ticket was written and also when the ticket already existed, so a retry that finds the ticket
@@ -271,6 +272,14 @@ def _freeze_experiment(store: Any, intake_id: str, summary: dict[str, int]) -> N
         # The class of failure only, never the message (it could hold a URL or a value).
         label = getattr(error, "stop_label", None) or type(error).__name__
         print(f"PRORACLE experiment freeze failed: {label}", file=sys.stderr)
+    # Separate error boundary and independent configuration.
+    if callable(getattr(type(store), "market_config", None)):
+        from proracle.market_freeze import run_market_freeze
+        try:
+            summary.update(run_market_freeze(store, intake_id, reply))
+        except Exception as error:
+            summary["market_errors"] = 1
+            print(f"PRORACLE market freeze failed: {type(error).__name__}", file=sys.stderr)
 
 
 def run_ticket_mode(
@@ -318,7 +327,7 @@ def run_ticket_mode(
     summary["ticket_created"] = 1
     if reply:
         reply(format_reply(result))
-    _freeze_experiment(store, intake_id, summary)
+    _freeze_experiment(store, intake_id, summary, reply)
     return summary
 
 
@@ -367,7 +376,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
             reply("I could not freeze that ticket because the database was unavailable. Nothing was changed.")
         return error.exit_code
     print("PRORACLE ticket mode complete: " + " ".join(f"{k}={v}" for k, v in summary.items()))
-    if summary.get("experiment_errors"):
+    if summary.get("experiment_errors") or summary.get("market_errors"):
         # The ticket and its reply are done; only the experiment rows are missing. Re-dispatching the same intake
         # writes them from the stored ticket. Exit 4 makes the workflow run red instead of silently green.
         print("PRORACLE ticket mode: the experiment rows could not be written; run the same intake again", file=sys.stderr)
