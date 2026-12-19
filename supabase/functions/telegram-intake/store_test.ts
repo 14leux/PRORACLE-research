@@ -25,6 +25,38 @@ function recorder(...responses: (Response | Error)[]) {
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 const KEY = "service-key-placeholder";
 
+Deno.test("ticket details marks only positions stored in the frozen partial portfolio", async () => {
+  const { fn, seen } = recorder(
+    json([{ id: "i1", rows_read: 3 }]),
+    json([{ source_position: 1, home_team: "A", away_team: "B", matched_fixture_id: "f1" }, { source_position: 3, home_team: "C", away_team: "D", matched_fixture_id: "f2" }]),
+    json([{ position: 2, home_team: "X", away_team: null, reason: "MISSING_TEAM" }]),
+    json([{ id: "t1" }]),
+    json([{ original_positions: [3] }]),
+  );
+  const card = await new PostgrestStore("https://p.example", KEY, fn).latestIntakeCard();
+  assert.ok(card && card !== "AMBIGUOUS");
+  assert.deepEqual(card.rows.map((r) => [r.position, r.processed]), [[1, false], [3, true]]);
+  assert.deepEqual(card.rejected.map((r) => r.position), [2]);
+  assert.equal(card.frozen, true);
+  assert.equal(new URL(seen[4].url).pathname, "/rest/v1/partial_market_portfolios");
+});
+
+Deno.test("ticket details recognizes a full v1 portfolio selected by ticket ID", async () => {
+  const { fn, seen } = recorder(
+    json([{ id: "12345678-0000-0000-0000-000000000001", intake_id: "i1" }]),
+    json([]),
+    json([{ id: "i1", rows_read: 1 }]),
+    json([{ source_position: 1, home_team: "A", away_team: "B", matched_fixture_id: "f1" }]),
+    json([]), json([{ id: "12345678-0000-0000-0000-000000000001" }]),
+    json([]), json([{ fixture_ids: ["f1"] }]),
+  );
+  const card = await new PostgrestStore("https://p.example", KEY, fn).latestIntakeCard("12345678");
+  assert.ok(card && card !== "AMBIGUOUS");
+  assert.equal(card.frozen, true);
+  assert.equal(card.rows[0].processed, true);
+  assert.equal(new URL(seen[0].url).pathname, "/rest/v1/tickets");
+});
+
 Deno.test("requests carry the key only in headers and select the proracle schema", async () => {
   const { fn, seen } = recorder(json([]), json([]));
   const store = new PostgrestStore("https://project.example", KEY, fn);
@@ -75,7 +107,7 @@ Deno.test("a read is stored as parsed values only, row by row, with the matched 
   const id = await store.saveIntake(
     {
       updateId: 5, kind: "TICKET", inputTokens: 900, outputTokens: 80, pendingUploadId: null, fileSha256: "a".repeat(64),
-      ticketDate: "2026-11-26", sourceKind: "PDF", bookmaker: "BookX", model: "m", rowsRead: 2, rowsKept: 2, rowsMatched: 1,
+      ticketDate: "2026-11-26", sourceKind: "PDF", bookmaker: "BookX", model: "m", rowsRead: 3, rowsKept: 2, rowsMatched: 1,
     },
     [
       { row: { home_team: "A", away_team: "B", kickoff_at: "2026-11-26T12:00:00.000Z", home_odds: 2, draw_odds: 3, away_odds: 4 }, fixtureId: "f1", reason: null, via: "EXACT" },
@@ -93,7 +125,7 @@ Deno.test("a read is stored as parsed values only, row by row, with the matched 
   assert.deepEqual(rows.map((r) => r.matched_fixture_id), ["f1", null]);
   assert.deepEqual(Object.keys(rows[0]).sort(), [
     "away_odds", "away_team", "draw_odds", "home_odds", "home_team", "intake_id", "kickoff_at", "match_via", "matched_fixture_id",
-    "position", "read_kind", "unmatched_reason",
+    "position", "read_kind", "source_position", "unmatched_reason",
   ]);
   assert.deepEqual(rows.map((r) => [r.match_via, r.unmatched_reason, r.read_kind]), [["EXACT", null, "TICKET"], [null, "NO_KICKOFF", "TICKET"]]);
   assert.deepEqual(seen[2].body, [{ intake_id: "intake-uuid", position: 3, home_team: "X", away_team: "X", reason: "SAME_TEAM" }]);
@@ -303,4 +335,37 @@ Deno.test("today's usage is read from the usage row and one read's tokens are ad
   await store.addTokens("2026-11-26", 1200, 300);
   assert.equal(new URL(seen[2].url).pathname, "/rest/v1/rpc/intake_add_tokens");
   assert.deepEqual(seen[2].body, { p_date: "2026-11-26", p_input: 1200, p_output: 300 });
+});
+
+Deno.test("rejected source rows preserve original positions and odds without changing compact positions", async () => {
+  const { fn, seen } = recorder(json([{ id: "intake-uuid" }]), json(null), json(null));
+  const store = new PostgrestStore("https://p.example", KEY, fn);
+  const row1 = {home_team:"A", away_team:"B", kickoff_at:null, home_odds:2, draw_odds:3, away_odds:4};
+  const row2 = {home_team:"C", away_team:"D", kickoff_at:null, home_odds:5, draw_odds:6, away_odds:7};
+  await store.saveIntake({updateId:5, kind:"TICKET", inputTokens:null, outputTokens:null, pendingUploadId:null,
+    fileSha256:null, ticketDate:"2026-11-26", sourceKind:"PDF", bookmaker:null, model:"m", rowsRead:3, rowsKept:2, rowsMatched:2},
+    [{row:row1,fixtureId:"f1",reason:null,via:"EXACT"},{row:row2,fixtureId:"f2",reason:null,via:"EXACT"}],
+    [{position:2,home:"X",away:"X",reason:"SAME_TEAM"}]);
+  const actual = seen[1].body as Record<string, unknown>[];
+  assert.deepEqual(actual.map(r => [r.position,r.source_position,r.matched_fixture_id,r.home_odds]), [[1,1,"f1",2],[2,3,"f2",5]]);
+});
+
+Deno.test("a slate read of more than 100 rows with a rejected row still saves: source_position is a ticket-only field", async () => {
+  const { fn, seen } = recorder(json([{ id: "intake-uuid" }]), json(null), json(null));
+  const store = new PostgrestStore("https://p.example", KEY, fn);
+  const kept = Array.from({ length: 100 }, (_, i) => ({
+    row: { home_team: `H${i}`, away_team: `A${i}`, kickoff_at: null, home_odds: null, draw_odds: null, away_odds: null },
+    fixtureId: null, reason: "NO_KICKOFF" as const,
+  }));
+  await store.saveIntake(
+    {
+      updateId: 6, kind: "SLATE", inputTokens: 1, outputTokens: 1, pendingUploadId: null, fileSha256: "b".repeat(64),
+      ticketDate: "2026-11-26", sourceKind: "PDF", bookmaker: null, model: "m", rowsRead: 105, rowsKept: 100, rowsMatched: 0,
+    },
+    kept,
+    [{ position: 5, home: "X", away: "X", reason: "SAME_TEAM" }],
+  );
+  const rows = seen[1].body as Record<string, unknown>[];
+  assert.equal(rows.length, 100);
+  assert.ok(rows.every((r) => r.source_position === null));
 });

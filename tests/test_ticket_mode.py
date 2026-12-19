@@ -469,7 +469,7 @@ class RunTests(unittest.TestCase):
         out = tm.run_ticket_mode(store, INTAKE, NOW, sent.append)
         self.assertEqual((out["ticket_skipped"], out["ticket_created"]), (1, 0))
         self.assertEqual(store.appended, [])
-        self.assertIn("Nothing was frozen", sent[0])
+        self.assertIn("Rating-model picks unavailable", sent[0])
 
     def test_unmatched_only_rows_never_ask_the_database_for_predictions(self) -> None:
         rows = [{**r, "matched_fixture_id": None} for r in records(3)]

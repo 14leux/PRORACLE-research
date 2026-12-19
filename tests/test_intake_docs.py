@@ -27,10 +27,10 @@ class IntakeDocsTests(unittest.TestCase):
             self.assertIn(item, DOC, item)
 
     def test_the_documented_limits_match_the_code(self) -> None:
-        self.assertIn("export const MAX_FIXTURES = 20;", COMMANDS_TS)
+        self.assertIn("export const MAX_FIXTURES = 100;", COMMANDS_TS)
         self.assertIn("export const MAX_FILE_BYTES = 10 * 1024 * 1024;", COMMANDS_TS)
         self.assertIn("export const PENDING_RULE_MINUTES = 60;", COMMANDS_TS)
-        for text in ("at most 20 fixtures per ticket", "at most 10 vision reads per UTC day", "files up to 10 MB", "waits 60 minutes"):
+        for text in ("at most 100 fixtures per ticket", "at most 10 vision reads per UTC day", "files up to 10 MB", "waits 60 minutes"):
             self.assertIn(text, DOC)
         index = (FUNCTION / "index.ts").read_text(encoding="utf-8")
         self.assertIn('intEnv("INTAKE_DAILY_CALL_CAP", 10, 1, 100)', index)

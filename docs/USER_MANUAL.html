@@ -354,7 +354,7 @@ It would no longer be used on tickets frozen from now on; its earlier picks stay
   <h2>Tickets and slates, the review and <code>/eli5</code></h2>
   <p class="say">Every photo, image file or PDF you send is one of two things. You say which, or the bot asks.</p>
   <div class="grid g2">
-    <div class="card"><h3>A ticket</h3><p>A slip you declared: <b>up to 20 fixtures</b>. The bot matches the games, then locks the picks of A, C and every rule <b>before kickoff</b>. Tickets are what the report card scores.</p></div>
+    <div class="card"><h3>A ticket</h3><p>A slip you declared: <b>up to 100 fixtures</b>. The bot matches the games, then locks the picks of A, C and every rule <b>before kickoff</b>. Tickets are what the report card scores.</p></div>
     <div class="card"><h3>A slate</h3><p>A long list, <b>up to 100 fixtures</b>, for testing the rating model. The bot matches and stores it. <b>Nothing is locked, no player picks, and it never touches the report card.</b></p></div>
   </div>
   <ol class="steps">
@@ -364,7 +364,7 @@ It would no longer be used on tickets frozen from now on; its earlier picks stay
         <div class="chat">
           <div class="msg me">(you send a PDF with no caption)</div>
           <div class="msg bot"><small>Bot</small>Is this a ticket or a slate?
-- Ticket: a slip you declared, up to 20 rows. I match it, freeze arms A, B and C before kickoff and review it after the games.
+- Ticket: a slip you declared, up to 100 rows. I match it, freeze arms A, B and C before kickoff and review it after the games.
 - Slate: any size, up to 100 rows. I match and store it for testing models; nothing is frozen and it stays off the scoreboard.
 Reply /ticket or /slate within 60 minutes. ...</div>
           <div class="msg me">/slate</div>
@@ -373,9 +373,9 @@ Reply /ticket or /slate within 60 minutes. ...</div>
       </div>
     </li>
     <li>
-      <div class="head"><h3>Over 20 rows is never cut</h3></div>
+      <div class="head"><h3>Over 100 rows is never cut</h3></div>
       <div class="body">
-        <p class="say">If you call a list a ticket but it has more than 20 fixtures, the bot refuses it and points you to <code>/slate</code>. It never quietly keeps the first 20. Answer <code>/slate</code> and the same upload is stored in full.</p>
+        <p class="say">If you call a list a ticket but it has more than 100 fixtures, the bot refuses it rather than cutting the card. Split it into smaller uploads.</p>
       </div>
     </li>
     <li>
@@ -635,7 +635,7 @@ limit 30;</pre>
       <tr><td>Answer YES or NO to what is already waiting first</td><td>Only one question can wait at a time.</td><td>Answer YES or NO.</td></tr>
       <tr><td>Rule v9 is not active</td><td>That version is not in the active list.</td><td><code>/rules</code> shows the right numbers.</td></tr>
       <tr><td>Is this a ticket or a slate?</td><td>You sent a file with no ticket or slate in the caption. Nothing has been read yet.</td><td>Reply <code>/ticket</code> or <code>/slate</code> within 60 minutes, or put the word in the caption next time.</td></tr>
-      <tr><td>That file has 35 fixtures and a ticket holds at most 20. I did not cut it and nothing was stored.</td><td>A ticket holds at most 20 fixtures and the bot never cuts a list.</td><td>Reply <code>/slate</code> to keep all of it for testing the model.</td></tr>
+      <tr><td>That file has 105 fixtures and a ticket holds at most 100. I did not cut it and nothing was stored.</td><td>A ticket holds at most 100 fixtures and the bot never cuts a list.</td><td>Split the file into smaller uploads.</td></tr>
       <tr><td>No settled ticket picks yet</td><td>Games have not finished, or the next scheduled run has not recorded them.</td><td>Wait for the next 08:37 or 20:37 run.</td></tr>
       <tr><td>The reading service did not accept or answer that request</td><td>The PDF read failed on the vendor side.</td><td>Try again later. Nothing was frozen.</td></tr>
       <tr><td>The daily limit of 10 screenshot reads is used up. It resets at 00:00 UTC.</td><td>You have used the 10 PDF reads for the UTC day (03:00 Nairobi time).</td><td>Wait for the reset. Commands like <code>/rules</code> still work.</td></tr>
@@ -660,14 +660,14 @@ limit 30;</pre>
       <tr><td><code>/scoreboard</code></td><td>The report card, per ticket kind.</td></tr>
       <tr><td><code>/eli5</code></td><td>The report card in plain words, over 7 and 28 days: working, dropping or too early to tell, plus any ticket that did unusually well or badly.</td></tr>
       <tr><td>send a PDF or photo</td><td>Say ticket or slate in the caption, or the bot asks which it is and reads nothing yet.</td></tr>
-      <tr><td><code>/ticket</code></td><td>Answers "which is this?": read the waiting upload as a ticket (up to 20 fixtures, picks locked before kickoff, reviewed after the games). More than 20 is refused, never cut.</td></tr>
+      <tr><td><code>/ticket</code></td><td>Answers "which is this?": read the waiting upload as a ticket (up to 100 fixtures, picks locked before kickoff, reviewed after the games). More than 100 is refused, never cut.</td></tr>
       <tr><td><code>/slate</code></td><td>Answers "which is this?": read the waiting upload as a slate (up to 100 fixtures, for testing the model, nothing locked, off the report card).</td></tr>
       <tr><td><code>/help</code></td><td>Commands, limits and what the bot cannot do.</td></tr>
     </tbody>
   </table></div>
   <div class="grid g2">
     <div class="card"><h3>Rule words</h3><p><code>N draws</code> (1 to 10)<br><code>N upsets by margin</code> or <code>by odds</code><br><code>only League, League</code> or <code>skip League</code> (not both)</p></div>
-    <div class="card"><h3>Limits</h3><p>5 rules at once. 20 fixtures per ticket, 100 per slate. 10 file reads per UTC day, and a daily reading budget far above a normal day. Files up to 10 MB. Daily ticket from 10 games, up to 20. A "ticket or slate?" question waits 60 minutes, and only your latest upload is kept.</p></div>
+    <div class="card"><h3>Limits</h3><p>5 rules at once. 100 fixtures per ticket, 100 per slate. 10 file reads per UTC day, and a daily reading budget far above a normal day. Files up to 10 MB. Daily ticket from 10 games, up to 20. A "ticket or slate?" question waits 60 minutes, and only your latest upload is kept.</p></div>
   </div>
   <div class="card"><h3>What the bot will never do</h3><p>Change the model or arm A. Put odds into A or C. Give stake, bankroll or profit advice. Start or stop a rule without your YES. Answer any chat but yours.</p></div>
 </section>

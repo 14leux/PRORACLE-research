@@ -24,8 +24,8 @@ Everything below comes from one list in `supabase/functions/telegram-intake/comm
 
 | Command | What it does |
 |---|---|
-| `send a photo, an image file (PNG, JPEG, WebP) or a PDF of fixtures` | With `ticket` or `slate` in the caption it reads the file as that; without one it asks which and reads nothing yet. A ticket (up to 20 rows) is matched and arm A, arm C and one arm B per active rule are frozen before kickoff. A slate (up to 100 rows) is matched and stored for testing models with nothing frozen. |
-| `/ticket` | Answers the question about the upload waiting (the latest one, kept 60 minutes): reads it as a ticket. More than 20 rows is refused, never cut. With nothing waiting it asks you to send the file first. |
+| `send a photo, an image file (PNG, JPEG, WebP) or a PDF of fixtures` | With `ticket` or `slate` in the caption it reads the file as that; without one it asks which and reads nothing yet. A ticket (up to 100 rows) is matched and arm A, arm C and one arm B per active rule are frozen before kickoff. A slate (up to 100 rows) is matched and stored for testing models with nothing frozen. |
+| `/ticket` | Answers the question about the upload waiting (the latest one, kept 60 minutes): reads it as a ticket. More than 100 rows is refused, never cut. With nothing waiting it asks you to send the file first. |
 | `/slate` | Answers the question about the upload waiting: reads it as a slate, up to 100 rows, no frozen picks, off the scoreboard. With nothing waiting it asks you to send the file first. |
 | `/rule <directives separated by ;>` | Proposes a rule for arm B. It is echoed back and used only after YES. Up to 5 rules run at once, each as its own arm (rule v3 is arm B3). |
 | `/retire <version>` | Asks to stop one active rule. It stops only after YES (it waits 60 minutes); its earlier picks stay and are still scored. |
@@ -37,7 +37,7 @@ Everything below comes from one list in `supabase/functions/telegram-intake/comm
 | `/eli5` | How the picks are doing, in plain words: each arm over the last 7 days and the last 28 days beside arm A on the same matches, and whether the two windows agree. An arm is called working or dropping only with at least 20 settled picks in a window and a gap from A bigger than the margin of error; otherwise it says too early to tell. It also points out any ticket whose hit rate was unusually high or low against the same arm's other tickets (and says when there are too few tickets to tell), and adds one line on slates once some have settled. Built from counts with templates and no model call, and never about stakes or profit. See [Reading `/eli5`](#reading-eli5). |
 | `/help` | Shows the list, the limits and what the bot cannot do. |
 
-**Limits:** at most 20 fixtures per ticket (a longer one is refused, never cut, with a pointer to `/slate`); a slate holds up to 100 rows; at most 10 vision reads per UTC day (`INTAKE_DAILY_CALL_CAP`); at most 2,000,000 reading tokens per UTC day (`INTAKE_DAILY_TOKEN_BUDGET`); files up to 10 MB; an upload waiting for your answer is kept 60 minutes; rows that cannot be matched are reported and not used; at most 5 rules active at once.
+**Limits:** at most 100 fixtures per ticket (a longer one is refused, never cut; split it into smaller uploads); a slate holds up to 100 rows; at most 10 vision reads per UTC day (`INTAKE_DAILY_CALL_CAP`); at most 2,000,000 reading tokens per UTC day (`INTAKE_DAILY_TOKEN_BUDGET`); files up to 10 MB; an upload waiting for your answer is kept 60 minutes; rows that cannot be matched are reported and not used; at most 5 rules active at once.
 
 **What it cannot do:**
 
@@ -84,7 +84,7 @@ Fixtures that already kicked off, have no rating prediction or were not matched 
 
 A stored read is one of two kinds, and you say which.
 
-- **Ticket:** a slip you declared, up to 20 rows. It is matched, then arms A, B and C are frozen before kickoff, and it is scored on the scoreboard. More than 20 rows is refused with a pointer to `/slate`; it is never cut to 20.
+- **Ticket:** a slip you declared, up to 100 rows. It is matched, then arms A, B and C are frozen before kickoff, and it is scored on the scoreboard. More than 100 rows is refused with a pointer to `/slate`; it is never cut to 20.
 - **Slate:** any size, up to 100 rows per read, matched and stored for testing models. No picks are frozen, no computation is started, and it stays off the arm scoreboard. Rows past 100 are listed as rejected.
 
 **Saying which:** put the word `ticket` or `slate` in the caption of the photo or file. With no marker, or both words, the bot asks and waits. It keeps only the Telegram file id, the type, the size and the update id of that upload, only the latest one, and for 60 minutes. Nothing is downloaded, read or counted against the daily call cap or token budget while it waits. `/ticket` or `/slate` then reads that upload as the kind chosen, and uses it up. A bare `/ticket` or `/slate` with nothing waiting (or after it expired) says to send the file first.

@@ -61,12 +61,18 @@ export class FakeStore implements IntakeStore {
   market: MarketConfig | null = null;
   marketDetails: import("./store.ts").MarketPortfolioDetails | null = null;
   marketDetailsAmbiguous = false;
+  intakeCard: import("./store.ts").IntakeCardDetails | null | "AMBIGUOUS" = null;
   failOn: string | null = null;
   touched = 0;
 
   private guard(name: string) {
     this.touched++;
     if (this.failOn === name) throw new Error(`forced failure in ${name}`);
+  }
+
+  latestIntakeCard(_id?: string): Promise<import("./store.ts").IntakeCardDetails | null | "AMBIGUOUS"> {
+    this.guard("latestIntakeCard");
+    return Promise.resolve(this.intakeCard);
   }
 
   claimUpdate(updateId: number, kind: UpdateKind): Promise<boolean> {

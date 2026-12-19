@@ -45,6 +45,8 @@ def run_market_freeze(store: Any, intake_id: str, reply: Callable[[str], None] |
     })
     if result is None:
         return {"market_not_deployed": 1}
+    if result == "OTHER_COHORT" and reply is not None:
+        reply("This upload already has a partial-card portfolio. Use /ticket details to review it.")
     if result == "CREATED" and reply is not None:
         from math import ceil
         names = ", ".join(portfolio["entries"])

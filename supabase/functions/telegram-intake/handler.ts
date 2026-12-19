@@ -576,6 +576,27 @@ const ticketFile: Route = async (c) => {
 
 /** /ticket and /slate: the answer to the question above, or a request to send the file first. */
 const answerKind = (kind: ReadKind): Route => async (c) => {
+  const detailRequest = kind === "TICKET" ? (c.message.text ?? "").trim().match(/^\/ticket(?:@\w+)?\s+details(?:\s+(\S+))?\s*$/i) : null;
+  if (detailRequest) {
+    const id = detailRequest[1];
+    if (id && !/^(?:[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(id)) return c.reply("Use /ticket details, or /ticket details followed by the ticket's 8-character ID or full UUID.");
+    const card = await c.deps.store.latestIntakeCard(id);
+    if (card === "AMBIGUOUS") return c.reply("That ID prefix matches multiple tickets. Use the full ticket ID.");
+    if (card === null) return c.reply("No ticket upload found yet.");
+    const lines = [`Upload ${card.intakeId}${card.ticketId ? ` | ticket ${card.ticketId}` : ""}: ${card.readCount} rows read. ${card.frozen ? "Portfolio frozen." : "No portfolio frozen yet; matched does not mean processed."}`];
+    const entries = [
+      ...card.rows.map((r) => ({ pos: r.position, text: `${r.home} v ${r.away} - ${r.processed ? "processing" : r.omissionReason ? `not included: ${r.omissionReason}` : r.matched ? "matched; not in frozen subset" : "not matched"}` })),
+      ...card.rejected.map((r) => ({ pos: r.position as number | null, text: `Not included: ${r.home ?? "?"} v ${r.away ?? "?"} (${r.reason})` })),
+    ].sort((a, b) => (a.pos ?? Number.MAX_SAFE_INTEGER) - (b.pos ?? Number.MAX_SAFE_INTEGER));
+    for (const e of entries) lines.push(`${e.pos ?? "?"}. ${e.text}`);
+    if (entries.some((e) => e.pos === null)) lines.push("Original positions are unavailable for this older read; order is not reconstructed.");
+    const known = entries.flatMap((e) => e.pos === null ? [] : [e.pos]);
+    if (entries.length !== card.readCount || known.some((p) => p < 1 || p > card.readCount) || new Set(known).size !== known.length) {
+      lines.push("Warning: the stored rows are incomplete or inconsistent; this is not a complete card.");
+    }
+    await c.audit("VIEW", "OK", "ticket details");
+    return c.reply(lines.join("\n"));
+  }
   const pending = await c.deps.store.latestPending();
   // The database view already hides an expired upload; the clock is checked here too, so an expired one never gets read.
   if (pending === null || Date.parse(pending.expiresAt) <= c.deps.now().getTime()) {
@@ -691,10 +712,10 @@ async function readAndStore(c: Ctx, file: FileRef, kind: ReadKind, pendingUpload
     await c.audit(act, "REFUSED", "no fixtures read");
     return c.reply("I could not find any fixtures in that file. Nothing was stored.");
   }
-  if (kind === "TICKET" && parsed.rows.length > MAX_FIXTURES) {
-    await c.audit(act, "REFUSED", `over ${MAX_FIXTURES} rows (${parsed.rows.length})`);
+  if (kind === "TICKET" && parsed.rowsRead > MAX_FIXTURES) {
+    await c.audit(act, "REFUSED", `over ${MAX_FIXTURES} rows (${parsed.rowsRead})`);
     return c.reply(
-      `That file has ${parsed.rows.length} fixtures and a ticket holds at most ${MAX_FIXTURES}. I did not cut it and nothing was stored. ` +
+      `That file has ${parsed.rowsRead} rows and a ticket holds at most ${MAX_FIXTURES}. I did not cut it and nothing was stored. ` +
         (pendingUploadId !== null
           ? `If it is a longer list for testing models, answer /slate (the upload is still waiting for ${PENDING_UPLOAD_MINUTES} minutes from when you sent it).`
           : "If it is a longer list for testing models, send it again with the word slate in the caption."),
@@ -755,11 +776,23 @@ async function readAndStore(c: Ctx, file: FileRef, kind: ReadKind, pendingUpload
   if (earlier !== null) {
     lines.push("I read this exact file before, so I reused that read: no new reading, and nothing counted against today's limits.");
   }
-  lines.push(`Rows read (${matched.length}):`);
-  for (const [i, m] of matched.entries()) lines.push(`${i + 1}. ${describeRow(m.row)}`);
-  if (parsed.rejected.length > 0) {
-    lines.push(`Rejected rows, not used (${parsed.rejected.length}):`);
-    for (const r of parsed.rejected) lines.push(describeRejected(r));
+  lines.push(`Complete card (${parsed.rowsRead} rows):`);
+  // Include rejected rows in original order; identify matches without claiming they were frozen.
+  const rejectedByPosition = new Map(parsed.rejected.map((r) => [r.position, r]));
+  let matchedIndex = 0;
+  for (let position = 1; position <= parsed.rowsRead; position++) {
+    const rejected = rejectedByPosition.get(position);
+    if (rejected) {
+      lines.push(`${position}. Not included: ${describeRejected(rejected)}`);
+    } else if (matchedIndex < matched.length) {
+      const row = matched[matchedIndex++];
+      lines.push(`${position}. ${describeRow(row.row)} — ${row.fixtureId === null ? "not matched" : (kind === "TICKET" ? "matched; awaiting processing" : "matched")}`);
+    }
+  }
+  if (kind === "TICKET" && hits >= 11) {
+    lines.push(`${hits} rows matched. Processing checks are pending; a separate confirmation will state what was frozen.`);
+  } else if (kind === "TICKET") {
+    lines.push(`${hits} matched fixtures; fewer than 11 for the new partial-card experiment.`);
   }
   if (remembered > 0) lines.push(`${remembered} matched through names I knew (remembered from earlier tickets, or on my built-in list).`);
   if (byName.length > 0) {

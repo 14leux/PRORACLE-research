@@ -192,32 +192,32 @@ Deno.test("every slash command has help text and a menu entry, and the new ones 
   assert.match(helpText(7, 123_456), /123,456 reading tokens per UTC day/);
 });
 
-// --- (3) a ticket over 20 rows is refused, never cut -------------------------------------------
+// --- (3) a ticket over 100 rows is refused, never cut -------------------------------------------
 
-Deno.test("a ticket over 20 rows is refused with a pointer to slate: nothing stored, nothing frozen, nothing cut", async () => {
+Deno.test("a ticket over 100 rows is refused with a pointer to slate: nothing stored, nothing frozen, nothing cut", async () => {
   const kit = makeKit();
-  kit.setVision({ fixtures: many(25) });
-  stored(kit, 25);
+  kit.setVision({ fixtures: many(101) });
+  stored(kit, 101);
   await post(kit, fileMessage("photo", { caption: "ticket" }));
   assert.equal(kit.store.intakes.length, 0);
   assert.deepEqual(kit.dispatched, []);
   const last = kit.tg.sent.at(-1)!.text;
-  assert.match(last, /has 25 fixtures and a ticket holds at most 20/);
+  assert.match(last, /has 101 rows and a ticket holds at most 100/);
   assert.match(last, /slate/);
-  assert.deepEqual([kit.store.audits.at(-1)!.action, kit.store.audits.at(-1)!.outcome, kit.store.audits.at(-1)!.detail], ["TICKET", "REFUSED", "over 20 rows (25)"]);
+  assert.deepEqual([kit.store.audits.at(-1)!.action, kit.store.audits.at(-1)!.outcome, kit.store.audits.at(-1)!.detail], ["TICKET", "REFUSED", "over 100 rows (101)"]);
   assert.equal(kit.store.tokenTotals.get(TODAY), 1500, "the read that was refused still counts its tokens");
-  // exactly 20 is still a ticket
+  // exactly 100 is still a ticket
   const edge = makeKit();
-  edge.setVision({ fixtures: many(20) });
-  stored(edge, 20);
+  edge.setVision({ fixtures: many(100) });
+  stored(edge, 100);
   await post(edge, fileMessage("photo", { caption: "ticket" }));
-  assert.equal(edge.store.intakes[0].rows.length, 20);
+  assert.equal(edge.store.intakes[0].rows.length, 100);
 });
 
 Deno.test("after the refusal the waiting upload can still be answered as a slate, and every row is kept", async () => {
   const kit = makeKit();
-  kit.setVision({ fixtures: many(25) });
-  stored(kit, 25);
+  kit.setVision({ fixtures: many(101) });
+  stored(kit, 101);
   await post(kit, fileMessage("photo", { caption: null }));
   await post(kit, textMessage("/ticket"));
   assert.equal(kit.store.intakes.length, 0);
@@ -225,8 +225,8 @@ Deno.test("after the refusal the waiting upload can still be answered as a slate
   await post(kit, textMessage("/slate"));
   const saved = kit.store.intakes[0];
   assert.equal(saved.ticket.kind, "SLATE");
-  assert.equal(saved.rows.length, 25);
-  assert.equal(saved.ticket.rowsKept, 25);
+  assert.equal(saved.rows.length, 100);
+  assert.equal(saved.ticket.rowsKept, 100);
   assert.deepEqual(kit.dispatched, [], "a slate freezes nothing");
 });
 
@@ -261,13 +261,13 @@ Deno.test("the reply lists every row read, then rejected rows with reasons, then
   const text = kit.tg.texts;
   for (let i = 1; i <= 15; i++) assert.ok(text.includes(`${i}. Home ${i} v Away ${i}`), `row ${i} is listed`);
   assert.match(text, /Read 18 row\(s\); using 15\. Matched 3, unmatched 12\./);
-  assert.match(text, /Rejected rows, not used \(3\):/);
+  assert.match(text, /Complete card \(18 rows\):/);
   assert.match(text, /- row 16: Same v same: the same team on both sides/);
   assert.match(text, /- row 17: \? v Valid: a team name was missing or unreadable/);
   assert.match(text, /- row 18: not a fixture/);
   for (let i = 4; i <= 15; i++) assert.ok(text.includes(`- Home ${i} v Away ${i} (no stored fixture with these names and time)`), `unmatched ${i}`);
   assert.doesNotMatch(text, /and \d+ more/);
-  assert.ok(text.indexOf("Rows read (15):") < text.indexOf("Rejected rows") && text.indexOf("Rejected rows") < text.indexOf("Not matched (not used):"));
+  assert.ok(text.indexOf("Complete card (18 rows):") < text.indexOf("Not matched (not used):"));
   assert.deepEqual(kit.store.intakes[0].rejected.map((r) => r.reason), ["SAME_TEAM", "MISSING_TEAM", "NOT_A_FIXTURE"]);
 });
 
@@ -388,7 +388,7 @@ Deno.test("a repeat upload of the same bytes reuses the earlier read: no vision 
   assert.equal(second.ticket.fileSha256, first.ticket.fileSha256);
   assert.ok(kit.store.audits.some((a) => a.action === "REUSED" && a.outcome === "OK"));
   assert.match(kit.tg.sent.at(-1)!.text, /I read this exact file before, so I reused that read/);
-  assert.match(kit.tg.sent.at(-1)!.text, /Rejected rows, not used \(1\)/);
+  assert.match(kit.tg.sent.at(-1)!.text, /4\. Not included:/);
 
   // a file with other bytes is a new read
   kit.tg.files.set("photo-big", new Uint8Array([9]));
@@ -397,16 +397,16 @@ Deno.test("a repeat upload of the same bytes reuses the earlier read: no vision 
   assert.match(kit.tg.sent.at(-1)!.text, /daily limit of 1/);
 });
 
-Deno.test("a reused read of more than 20 rows is refused as a ticket too, and a failed hash lookup just means a fresh read", async () => {
+Deno.test("a reused read of more than 100 rows is refused as a ticket too, and a failed hash lookup just means a fresh read", async () => {
   const kit = makeKit();
-  kit.setVision({ fixtures: many(30) });
-  stored(kit, 30);
+  kit.setVision({ fixtures: many(101) });
+  stored(kit, 101);
   kit.tg.files.set("photo-big", new Uint8Array([4]));
   await post(kit, fileMessage("photo", { caption: "slate" }));
   await post(kit, fileMessage("photo", { caption: "ticket" }));
   assert.equal(kit.visionCalls.length, 1);
   assert.equal(kit.store.intakes.length, 1);
-  assert.match(kit.tg.sent.at(-1)!.text, /has 30 fixtures and a ticket holds at most 20/);
+  assert.match(kit.tg.sent.at(-1)!.text, /has 101 rows and a ticket holds at most 100/);
 
   const flaky = makeKit();
   flaky.setVision({ fixtures: many(1) });
@@ -499,4 +499,41 @@ Deno.test("with the default settings a normal day of reads never hits the budget
   }
   assert.equal(kit.visionCalls.length, 10);
   assert.ok(!kit.store.audits.some((a) => a.action === "TOKEN_CAP"));
+});
+
+Deno.test("a 30-row card lists its 17 matches and all missing rows in source order", async () => {
+  const kit = makeKit();
+  kit.setVision({ fixtures: many(30) });
+  stored(kit, 17);
+  await post(kit, fileMessage("photo", { caption: "ticket" }));
+  assert.equal(kit.store.intakes[0].rows.length, 30);
+  assert.equal(kit.store.intakes[0].ticket.rowsMatched, 17);
+  assert.equal(kit.dispatched.length, 1);
+  const text = kit.tg.texts;
+  assert.match(text, /17 rows matched\. Processing checks are pending/);
+  for (let i = 1; i <= 30; i++) {
+    const state = i <= 17 ? "matched; awaiting processing" : "not matched";
+    assert.ok(text.includes(`${i}. Home ${i} v Away ${i} — ${state}`), `source row ${i}`);
+  }
+});
+
+Deno.test("a rejected source row remains in the right place without inventing a fixture", async () => {
+  const kit = makeKit();
+  kit.setVision({ fixtures: [row("Home 1", "Away 1"), {home_team: "Bad", away_team: "Bad"}, row("Home 2", "Away 2")] });
+  stored(kit, 2);
+  await post(kit, fileMessage("photo", { caption: "ticket" }));
+  assert.match(kit.tg.texts, /1\. Home 1 v Away 1/);
+  assert.match(kit.tg.texts, /2\. Not included:/);
+  assert.match(kit.tg.texts, /3\. Home 2 v Away 2/);
+});
+
+Deno.test("an intake persistence failure does not dispatch or claim a frozen portfolio", async () => {
+  const kit = makeKit();
+  kit.setVision({ fixtures: many(30) });
+  stored(kit, 17);
+  kit.store.failOn = "saveIntake";
+  await post(kit, fileMessage("photo", { caption: "ticket" }));
+  assert.deepEqual(kit.dispatched, []);
+  assert.match(kit.tg.texts, /Something went wrong/);
+  assert.doesNotMatch(kit.tg.texts, /frozen picks follow/);
 });

@@ -67,10 +67,11 @@ _TABLES = frozenset(
         # The weekly message's insert-only send log (migration 20261213000000).
         "experiment_weekly_log",
         "market_configs", "market_portfolios", "market_settlements", "market_messages",
+        "intake_rejected_rows", "partial_market_portfolios", "partial_market_settlements", "partial_market_messages",
     }
 )
 # Database functions the adapter may call (migrations 20261210000000 and 20261211000000). Anything else is refused.
-_FUNCTIONS = frozenset({"write_ticket", "write_experiment", "write_experiment_settlement", "write_market_portfolio"})
+_FUNCTIONS = frozenset({"write_ticket", "write_experiment", "write_experiment_settlement", "write_market_portfolio", "write_partial_market_portfolio"})
 _CANDIDATE_FIXTURE = "fixture:fixtures!predictions_fixture_id_fkey(competition_id,competition_name,status)"
 # Insert, and quietly keep the row that is already there when the key already exists.
 _IGNORE_DUPLICATES = "resolution=ignore-duplicates,return=minimal"
@@ -1639,10 +1640,102 @@ class SupabaseRESTStore:
         rows = self._rows(value)
         return rows[0] if rows else None
 
+    def partial_source(self, intake_id: str, capture_at):
+        """Read intake and matched fixtures independently of rating-model ticket creation."""
+        from proracle.partial_freeze import FrozenFixture, PartialSource, Row
+        value, _ = self._request("GET", "intake_tickets", query=(("select", "rows_read,received_at,kind"), ("id", f"eq.{intake_id}")))
+        headers = self._rows(value)
+        if len(headers) != 1 or not isinstance(headers[0].get("rows_read"), int):
+            raise StoredDataInconsistent()
+        if headers[0].get("kind") == "SLATE":
+            return None
+        if headers[0].get("kind") != "TICKET":
+            raise StoredDataInconsistent()
+        received = _parse_time(headers[0]["received_at"], "received_at")
+        raw = self._fetch_all("intake_ticket_rows", (("select", "source_position,home_team,away_team,kickoff_at,home_odds,draw_odds,away_odds,matched_fixture_id,observed_at,unmatched_reason"), ("intake_id", f"eq.{intake_id}")))
+        if any(row.get("source_position") is None for row in raw):
+            return None  # legacy intake from before source positions existed: never reconstruct
+        rejected = self._fetch_all("intake_rejected_rows", (("select", "position,home_team,away_team,reason"), ("intake_id", f"eq.{intake_id}")))
+        rows = []
+        try:
+            for row in raw:
+                prices = (row.get("home_odds"), row.get("draw_odds"), row.get("away_odds"))
+                rows.append(Row(int(row["source_position"]), str(row["home_team"]), str(row["away_team"]),
+                                str(row["matched_fixture_id"]) if row.get("matched_fixture_id") else None,
+                                tuple(float(x) for x in prices) if all(x is not None for x in prices) else None,
+                                _parse_time(row["kickoff_at"], "kickoff_at") if row.get("kickoff_at") else None,
+                                _parse_time(row["observed_at"], "observed_at"), row.get("unmatched_reason")))
+            for row in rejected:
+                rows.append(Row(int(row["position"]), str(row.get("home_team") or "Unknown"),
+                                str(row.get("away_team") or "Unknown"), None, None, None, received,
+                                str(row.get("reason") or "unreadable row")))
+        except (KeyError, TypeError, ValueError) as error:
+            raise StoredDataInconsistent() from error
+        ids = sorted({row.fixture_id for row in rows if row.fixture_id is not None})
+        # UUIDs are validated rather than interpolating arbitrary user input into the filter.
+        try:
+            ids = [str(UUID(x)) for x in ids]
+        except ValueError as error:
+            raise StoredDataInconsistent() from error
+        fixtures = self._fetch_all("fixtures", (("select", "id,kickoff_at"), ("id", "in.(" + ",".join(ids) + ")"))) if ids else []
+        if len(fixtures) != len(ids):
+            raise StoredDataInconsistent()
+        return PartialSource(intake_id, headers[0]["rows_read"], tuple(rows),
+                             tuple(FrozenFixture(str(f["id"]), _parse_time(f["kickoff_at"], "kickoff_at")) for f in fixtures),
+                             received, capture_at)
+
+    def has_partial_portfolio(self, intake_id: str) -> bool:
+        value, _ = self._request("GET", "partial_market_portfolios", query=(("select", "intake_id"), ("intake_id", f"eq.{intake_id}")))
+        return bool(self._rows(value))
+
+    def write_partial_market_portfolio(self, payload: Mapping[str, Any]) -> str | None:
+        try:
+            outcome = self._rpc("write_partial_market_portfolio", {"p_payload": payload})
+        except SupabaseStoreError as error:
+            if error.db_code == "P7501":
+                return "OTHER_COHORT"
+            if error.http_status == 404 and error.db_code == _NO_FUNCTION_CODE:
+                return None
+            raise
+        if outcome not in ("CREATED", "EXISTS", "OFF", "LATE"):
+            raise SupabaseStoreError()
+        return str(outcome)
+
+    def partial_market_portfolios(self):
+        rows = self._market_rows("partial_market_portfolios", "created_at.asc,intake_id.asc")
+        return None if rows is None else [{**row, "ticket_id": row["intake_id"]} for row in rows]
+
+    def partial_market_settlements(self):
+        rows = self._market_rows("partial_market_settlements", "intake_id.asc,revision.asc")
+        return None if rows is None else [{**row, "ticket_id": row["intake_id"]} for row in rows]
+
+    def partial_market_messages(self):
+        rows = self._market_rows("partial_market_messages", "intake_id.asc,revision.asc,state.asc")
+        return None if rows is None else [{**row, "ticket_id": row["intake_id"]} for row in rows]
+
+    def partial_market_ticket_ids(self):
+        portfolios = self.partial_market_portfolios()
+        if portfolios is None:
+            return None
+        intake_ids = [str(UUID(row["intake_id"])) for row in portfolios]
+        if not intake_ids:
+            return set()
+        tickets = self._fetch_all("tickets", (("select", "id,intake_id"),
+                                              ("intake_id", "in.(" + ",".join(intake_ids) + ")")))
+        return {str(row["id"]) for row in tickets}
+
+    def append_partial_market_settlement(self, intake_id: str, revision: int, result_key: str, summary: Mapping) -> bool:
+        return self._append_market_row("partial_market_settlements", {"intake_id": intake_id, "revision": revision, "result_key": result_key, "summary": summary})
+
+    def record_partial_market_message(self, intake_id: str, revision: int, state: str) -> bool:
+        return self._append_market_row("partial_market_messages", {"intake_id": intake_id, "revision": revision, "state": state})
+
     def write_market_portfolio(self, payload: Mapping[str, Any]) -> str | None:
         try:
             outcome = self._rpc("write_market_portfolio", {"p_payload": payload})
         except SupabaseStoreError as error:
+            if error.db_code == "P7501":
+                return "OTHER_COHORT"
             if error.http_status == 404 and error.db_code == _NO_FUNCTION_CODE:
                 return None
             raise

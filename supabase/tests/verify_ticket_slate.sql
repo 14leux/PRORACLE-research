@@ -154,8 +154,8 @@ begin
     -- 3. Ticket against slate limits ------------------------------------------------------------------
     begin
         insert into proracle.intake_tickets (update_id, ticket_date, source_kind, vision_model, rows_read, rows_kept, rows_matched)
-        values (900000002, current_date, 'IMAGE', 'm', 40, 21, 0);
-        raise exception 'a ticket of 21 rows was accepted';
+        values (900000002, current_date, 'IMAGE', 'm', 140, 101, 0);
+        raise exception 'a ticket of 101 rows was accepted';
     exception when check_violation then null;
     end;
     begin
@@ -193,8 +193,8 @@ begin
     end;
     begin
         insert into proracle.intake_ticket_rows (intake_id, position, home_team, away_team)
-        values (read_ticket, 21, 'x', 'y');
-        raise exception 'a ticket row at position 21 was accepted';
+        values (read_ticket, 101, 'x', 'y');
+        raise exception 'a ticket row at position 101 was accepted';
     exception when check_violation then null;
     end;
     begin

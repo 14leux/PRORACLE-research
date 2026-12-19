@@ -544,6 +544,11 @@ def run_experiment_freeze(store: ExperimentStore, intake_id: str) -> dict[str, i
         summary["experiment_off"] = 1
         return summary
     source = store.experiment_source(ticket)
+    # Legacy experiment_legs have a hard 20-position schema limit. Larger cards
+    # belong to the separate partial study and must not be partially inserted.
+    if source is not None and source.intake.rows_read > MAX_LEGS:
+        summary["experiment_excluded"] = 1
+        return summary
     freeze = freeze_slate(source) if source is not None else None
     if freeze is None:
         summary["experiment_excluded"] = 1
