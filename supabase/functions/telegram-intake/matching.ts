@@ -138,6 +138,16 @@ export function looselySame(a: string, b: string): boolean {
   return !long.filter((t) => !short.includes(t)).some((t) => DIFFERENT_SIDE.has(t) || YOUTH.test(t));
 }
 
+// A card marks a women's side with a trailing "W" ("Brighton W"); the stored fixture usually carries no such mark and is
+// known as women's only by its competition ("Women's Super League", "Frauen-Bundesliga").
+const WOMENS_COMPETITION = /women|frauen|femin|femen|ladies|damall|vrouwen|dames|\bw[- ]league|nwsl|\bwsl\b|liga f\b/i;
+const WOMENS_MARK = new Set(["w", "women", "womens", "ladies", "frauen"]);
+const endsWomens = (name: string): boolean => {
+  const t = name.split(" ");
+  return t.length > 1 && WOMENS_MARK.has(t[t.length - 1]);
+};
+const stripWomens = (name: string): string => (endsWomens(name) ? name.split(" ").slice(0, -1).join(" ") : name);
+
 /** True when both names have the same words in a different order ("nps volos" and "volos nps"). */
 export function sameWords(a: string, b: string): boolean {
   const ta = a.split(" ").filter((t) => t !== "").sort();
@@ -176,6 +186,7 @@ export function matchRows(
     home: normalizeTeam(f.home_team),
     away: normalizeTeam(f.away_team),
     at: Date.parse(f.kickoff_at),
+    women: WOMENS_COMPETITION.test(f.competition_name ?? ""),
   }));
   return rows.map((row): MatchedRow => {
     if (row.kickoff_at === null) return { row, fixtureId: null, reason: "NO_KICKOFF", via: null };
@@ -184,13 +195,21 @@ export function matchRows(
     const away = normalizeTeam(row.away_team);
     if (home === "" || away === "") return { row, fixtureId: null, reason: "NO_MATCH", via: null };
     const candidates: { f: StoredFixture; level: 0 | 1 | 2 }[] = [];
-    const oneSided: StoredFixture[] = []; // fixtures in the window where exactly one side fits
+    const oneSided: { f: StoredFixture; ph: string; pa: string; rh: string; ra: string }[] = []; // in the window, exactly one side fits
+    // A card name marked W is the women's side: against a fixture in a women's competition the mark is set aside on both
+    // sides, so "Brighton W" meets "Brighton". Against any other fixture the mark still means a different team.
+    const womensRow = endsWomens(home) || endsWomens(away);
+    const names = (p: (typeof prepared)[number]) =>
+      womensRow && p.women
+        ? { rh: stripWomens(home), ra: stripWomens(away), ph: stripWomens(p.home), pa: stripWomens(p.away) }
+        : { rh: home, ra: away, ph: p.home, pa: p.away };
     for (const p of prepared) {
       if (Math.abs(p.at - at) > MATCH_WINDOW_MS) continue;
-      const h = level(home, p.home, aliases);
-      const a = level(away, p.away, aliases);
+      const n = names(p);
+      const h = level(n.rh, n.ph, aliases);
+      const a = level(n.ra, n.pa, aliases);
       if (h !== null && a !== null) candidates.push({ f: p.f, level: Math.max(h, a) as 0 | 1 | 2 });
-      else if (h !== null || a !== null) oneSided.push(p.f);
+      else if (h !== null || a !== null) oneSided.push({ f: p.f, ...n });
     }
     if (candidates.length === 0) {
       // Nothing fits both names within three hours: the printed time may be wrong, so look at the whole day for a fixture
@@ -199,8 +218,9 @@ export function matchRows(
       for (const p of prepared) {
         const gap = Math.abs(p.at - at);
         if (gap <= MATCH_WINDOW_MS || gap > MATCH_DAY_WINDOW_MS) continue;
-        const h = level(home, p.home, aliases);
-        const a = level(away, p.away, aliases);
+        const n = names(p);
+        const h = level(n.rh, n.ph, aliases);
+        const a = level(n.ra, n.pa, aliases);
         if (h !== null && a !== null) wide.push({ f: p.f, level: Math.max(h, a) as 0 | 1 | 2 });
       }
       if (wide.length > 0) {
@@ -218,9 +238,10 @@ export function matchRows(
       // Only when nothing fits both names does one team plus the kickoff time decide; two such fixtures is a guess.
       if (!anchorOn || oneSided.length === 0) return { row, fixtureId: null, reason: "NO_MATCH", via: null };
       if (oneSided.length > 1) return { row, fixtureId: null, reason: "AMBIGUOUS", via: null };
-      const hit = oneSided[0];
+      const one = oneSided[0];
+      const hit = one.f;
       // The unmatched name must at least resemble the fixture's other team; otherwise it is a different team ("Vysne Opatske" is not "FC Kosice").
-      const other = level(home, normalizeTeam(hit.home_team), aliases) !== null ? [away, normalizeTeam(hit.away_team)] : [home, normalizeTeam(hit.home_team)];
+      const other = level(one.rh, one.ph, aliases) !== null ? [one.ra, one.pa] : [one.rh, one.ph];
       if (!resembles(other[0], other[1])) return { row, fixtureId: null, reason: "NO_MATCH", via: null };
       return { row, fixtureId: hit.id, reason: null, via: "ANCHOR", matchedTo: `${hit.home_team} v ${hit.away_team}` };
     }

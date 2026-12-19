@@ -255,3 +255,26 @@ Deno.test("the handler reads fixtures a day either side of the card, so the day 
   const span = Date.parse(range[1]) - Date.parse(range[0]);
   assert.ok(span >= 48 * 3600e3, `fixture window is only ${span / 3600e3} h`);
 });
+
+Deno.test("a team marked W on the card meets the same team in a women's competition, and only there", () => {
+  const w = (id: string, h: string, a: string, at: string, comp: string) => fixture(id, h, a, at, comp);
+  const stored = [
+    w("koln", "1. FC Köln", "VfB Stuttgart", "2026-12-19T12:00:00Z", "Frauen-Bundesliga"),
+    w("bri", "Brighton", "Chelsea FC", "2026-12-19T14:00:00Z", "Women's Super League"),
+    w("men", "Brighton", "Chelsea FC", "2026-12-19T17:30:00Z", "Premier League"),
+  ];
+  const [a, b] = matchRows([mk("KÖLN W", "STUTTGART W", "2026-12-19T12:00:00Z"), mk("BRIGHTON W", "CHELSEA W", "2026-12-19T14:00:00Z")], stored);
+  assert.deepEqual([a.fixtureId, b.fixtureId], ["koln", "bri"]);
+  // the same W names at the men's kickoff must not land on the men's fixture
+  const [m] = matchRows([mk("BRIGHTON W", "CHELSEA W", "2026-12-19T17:30:00Z")], [stored[2]]);
+  assert.deepEqual([m.fixtureId, m.reason], [null, "NO_MATCH"]);
+  // a card without the mark never takes a women's fixture because of this rule
+  const [plain] = matchRows([mk("KÖLN", "STUTTGART", "2026-12-19T12:00:00Z")], [stored[0]]);
+  assert.equal(plain.fixtureId, "koln"); // unchanged behaviour: the plain names already matched loosely
+  // a wrong-time W card finds its women's fixture through the day pass
+  const [late] = matchRows([mk("BRIGHTON W", "CHELSEA W", "2026-12-19T09:00:00Z")], stored);
+  assert.equal(late.fixtureId, "bri");
+  // one W team plus the right time still needs the other name to resemble
+  const [odd] = matchRows([mk("BRIGHTON W", "ARSENAL W", "2026-12-19T14:00:00Z")], [stored[1]]);
+  assert.deepEqual([odd.fixtureId, odd.reason], [null, "NO_MATCH"]);
+});
