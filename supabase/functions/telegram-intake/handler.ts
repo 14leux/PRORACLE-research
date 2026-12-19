@@ -14,6 +14,7 @@ import {
   VisionError,
   type VisionResult,
 } from "./vision.ts";
+import { readPdfFixtures } from "./pdf_text.ts";
 import {
   COMMANDS,
   helpText,
@@ -653,9 +654,22 @@ async function readAndStore(c: Ctx, file: FileRef, kind: ReadKind, pendingUpload
     await softAudit(c, "ERROR", "ERROR", "file hash lookup failed");
   }
 
+  // A PDF with a text layer in a layout this code fully understands is read from that text: exact, free and with
+  // no row limit. Anything else (an image, a PDF it does not understand) goes on to the vision read below.
+  let textRead: ParsedTicket | null = null;
+  if ((file.mime ?? mediaTypeOf(file.type, bytes)) === "application/pdf") {
+    try {
+      textRead = await readPdfFixtures(bytes, { today, utcOffsetMinutes: deps.utcOffsetMinutes });
+    } catch {
+      textRead = null;
+    }
+  }
+
   let parsed: ParsedTicket;
   let tokens: TokenUsage | null = null;
-  if (earlier !== null) {
+  if (textRead !== null) {
+    parsed = textRead;
+  } else if (earlier !== null) {
     parsed = { bookmaker: earlier.bookmaker, rowsRead: earlier.rowsRead, rows: earlier.rows, rejected: earlier.rejected };
     await c.audit("REUSED", "OK", `kind=${kind} rows=${earlier.rows.length}`);
   } else {
@@ -754,7 +768,7 @@ async function readAndStore(c: Ctx, file: FileRef, kind: ReadKind, pendingUpload
       ticketDate: today,
       sourceKind: file.type === "PDF" ? "PDF" : "IMAGE",
       bookmaker: parsed.bookmaker,
-      model: deps.model,
+      model: textRead !== null ? "pdf-text" : deps.model,
       rowsRead: parsed.rowsRead,
       rowsKept: parsed.rows.length,
       rowsMatched: hits,
@@ -766,7 +780,8 @@ async function readAndStore(c: Ctx, file: FileRef, kind: ReadKind, pendingUpload
     act,
     "OK",
     `read=${parsed.rowsRead} kept=${parsed.rows.length} matched=${hits} remembered=${remembered} similar=${byName.length}` +
-      (byOneTeam.length > 0 ? ` oneteam=${byOneTeam.length}` : ""),
+      (byOneTeam.length > 0 ? ` oneteam=${byOneTeam.length}` : "") +
+      (textRead !== null ? " via=pdf-text" : ""),
   );
 
   // The reply: every row read, then the rows that were rejected with their reasons, then how the matching went.
