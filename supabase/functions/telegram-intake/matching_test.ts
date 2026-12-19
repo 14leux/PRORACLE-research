@@ -58,11 +58,11 @@ Deno.test("one-team anchor: one team fits exactly one fixture in the window, so 
     fixture("late", "Gamma", "Delta", "2026-11-26T20:00:00Z"),
   ];
   const [homeSide, awaySide, neither, reversed, outside, wrongTime] = matchRows([
-    mk("Heart of Midlothian", "Zzzz Unknown"),
-    mk("Zzzz Unknown", "AS Monaco"),
+    mk("Heart of Midlothian", "Monacoo"),
+    mk("Hearts Midlothian", "AS Monaco"),
     mk("Zzzz", "Yyyy"),
     mk("AS Monaco", "Heart of Midlothian"), // home and away swapped: no side binds
-    mk("Heart of Midlothian", "Zzzz Unknown", "2026-11-26T15:00:01Z"), // just outside three hours
+    mk("Heart of Midlothian", "Monacoo", "2026-11-26T15:00:01Z"), // just outside three hours
     mk("Gamma", "Zzzz"), // Gamma plays at 20:00, outside the window of a 12:00 row
   ], stored);
   for (const m of [homeSide, awaySide]) {
@@ -73,14 +73,14 @@ Deno.test("one-team anchor: one team fits exactly one fixture in the window, so 
 
 Deno.test("one-team anchor: a similar or remembered side also anchors; ambiguity and a full match are respected", () => {
   const stored = [fixture("b1", "Brighton & Hove Albion", "Universitatea Craiova", T0)];
-  const [similar] = matchRows([mk("BRIGHTON", "Zzzz")], stored);
+  const [similar] = matchRows([mk("BRIGHTON", "Univ Craiova")], stored);
   assert.deepEqual([similar.fixtureId, similar.via], ["b1", "ANCHOR"]);
-  const [remembered] = matchRows([mk("Zzzz", "Craiova U")], stored, new Map([["craiova u", "universitatea craiova"]]));
+  const [remembered] = matchRows([mk("Brightonn", "Craiova U")], stored, new Map([["craiova u", "universitatea craiova"]]));
   assert.deepEqual([remembered.fixtureId, remembered.via], ["b1", "ANCHOR"]);
 
   // two fixtures that each fit one team: never guessed
   const twoHalves = [fixture("x1", "Atletico Madrid", "Foo", T0), fixture("x2", "Atletico Madrid", "Bar", T0)];
-  const [ambiguous] = matchRows([mk("Atletico Madrid", "Zzzz")], twoHalves);
+  const [ambiguous] = matchRows([mk("Atletico Madrid", "Fooo")], twoHalves);
   assert.deepEqual([ambiguous.fixtureId, ambiguous.reason], [null, "AMBIGUOUS"]);
 
   // a fixture that fits both names wins over fixtures that fit one name: the anchor is only a fallback
@@ -91,7 +91,7 @@ Deno.test("one-team anchor: a similar or remembered side also anchors; ambiguity
 
 Deno.test("one-team anchor: the setting switches it off and the same rows are then unmatched", () => {
   const stored = [fixture("hearts", "Heart of Midlothian", "AS Monaco", T0)];
-  const rows = [mk("Heart of Midlothian", "Zzzz Unknown")];
+  const rows = [mk("Heart of Midlothian", "Monacoo")];
   assert.equal(matchRows(rows, stored, new Map(), { anchor: true })[0].via, "ANCHOR");
   assert.equal(matchRows(rows, stored)[0].via, "ANCHOR", "on by default");
   const [off] = matchRows(rows, stored, new Map(), { anchor: false });
@@ -148,10 +148,10 @@ function resolve(aliases: Map<string, string>, anchor: boolean) {
   return { out, right, wrong };
 }
 
-Deno.test("at least 94 of the 97 confirmed pairs resolve, none to the wrong fixture, and every match says how", () => {
-  assert.equal(SAMPLE_PAIRS.length, 97);
+Deno.test("at least 96 of the 99 confirmed pairs resolve, none to the wrong fixture, and every match says how", () => {
+  assert.equal(SAMPLE_PAIRS.length, 99);
   const all = resolve(seedAliases(), true);
-  assert.ok(all.right.size >= 94, `only ${all.right.size} of 97 resolved`);
+  assert.ok(all.right.size >= 96, `only ${all.right.size} of 99 resolved`);
   assert.equal(all.wrong, 0, "a pair matched to a different fixture");
   const vias = new Set(all.out.filter((m) => m.fixtureId !== null).map((m) => m.via));
   assert.ok(all.out.every((m) => (m.fixtureId === null) === (m.via === null || m.via === undefined)), "every match reports its method");
@@ -206,4 +206,52 @@ Deno.test("country and final score are read when valid and dropped otherwise", (
   }, ctx);
   const got = parsed.rows.map((r) => [r.country ?? null, r.home_score ?? null, r.away_score ?? null]);
   assert.deepEqual(got, [["Scotland", 3, 1], [null, null, null], [null, null, null], [null, null, null], [null, null, null]]);
+});
+
+// --- 2026-12-19 audit: day pass, youth-side words, anchor floor ---------------------------------
+
+Deno.test("day pass: a card time that is hours wrong still matches when exactly one fixture fits both names", () => {
+  const stored = [
+    fixture("bou", "Bournemouth", "Coventry City", "2026-12-19T15:00:00Z"),
+    fixture("tw1", "Gamma", "Delta", "2026-12-19T10:00:00Z"),
+    fixture("tw2", "Gamma", "Delta", "2026-12-19T18:00:00Z"),
+  ];
+  const [hit, twice, farAway, wrongPair] = matchRows([
+    mk("BOURNEMOUTH", "COVENTRY", "2026-12-19T20:00:00Z"),
+    mk("Gamma", "Delta", "2026-12-19T14:00:00Z"), // two such fixtures in the day: never guessed
+    mk("BOURNEMOUTH", "COVENTRY", "2026-12-21T15:00:00Z"), // two days off: not the same match
+    mk("Bournemouth", "Leeds", "2026-12-19T20:00:00Z"), // one name only: the day pass needs both
+  ], stored);
+  assert.deepEqual([hit.fixtureId, hit.via], ["bou", "LOOSE"]);
+  assert.match(String(hit.matchedTo), /card says 20:00, stored kickoff 15:00 UTC/);
+  assert.deepEqual([twice.fixtureId, twice.reason], [null, "AMBIGUOUS"]);
+  assert.deepEqual([farAway.fixtureId, farAway.reason], [null, "NO_MATCH"]);
+  assert.deepEqual([wrongPair.fixtureId, wrongPair.reason], [null, "NO_MATCH"]);
+});
+
+Deno.test("Juventus is not Juventus Next Gen, and a one-team match needs the other name to resemble", () => {
+  const stored = [fixture("ng", "Alcione Milano", "Juventus Next Gen", "2026-12-19T13:30:00Z"), fixture("roma", "AS Roma", "Juventus", "2026-12-19T19:45:00Z")];
+  const [roma] = matchRows([mk("ROMA", "JUVENTUS", "2026-12-19T16:00:00Z")], stored);
+  assert.deepEqual([roma.fixtureId, roma.via], ["roma", "LOOSE"]);
+  const [only] = matchRows([mk("ROMA", "JUVENTUS", "2026-12-19T13:30:00Z")], [stored[0]]);
+  assert.deepEqual([only.fixtureId, only.reason], [null, "NO_MATCH"]);
+});
+
+Deno.test("the matching memory never keeps a pair with nothing in common", () => {
+  const h = (a: string, b: string, m: [string, string]) => ({ home_team: a, away_team: b, matched: { home_team: m[0], away_team: m[1] } });
+  const mem = buildAliases([h("Melbourne Victory", "FC Seoul", ["Busan I Park", "Seoul E-Land FC"]), h("QPR", "X", ["Queens Park Rangers", "X"])]);
+  assert.equal(mem.has("melbourne victory"), false);
+  assert.equal(mem.get("qpr"), "queens park rangers");
+});
+
+Deno.test("the handler reads fixtures a day either side of the card, so the day pass can see them", async () => {
+  const { handleRequest } = await import("./handler.ts");
+  const { fileMessage, makeKit, row, webhook } = await import("./testkit.ts");
+  const kit = makeKit();
+  let range: string[] = [];
+  (kit.store as unknown as { findFixtures: (f: string, t: string) => Promise<never[]> }).findFixtures = (from, to) => { range = [from, to]; return Promise.resolve([]); };
+  kit.setVision({ fixtures: [row("Alpha", "Beta")] });
+  await handleRequest(webhook(fileMessage("photo")), kit.deps);
+  const span = Date.parse(range[1]) - Date.parse(range[0]);
+  assert.ok(span >= 48 * 3600e3, `fixture window is only ${span / 3600e3} h`);
 });

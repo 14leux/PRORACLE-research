@@ -278,7 +278,7 @@ Deno.test("matching levels: exact beats remembered beats loose, ties are ambiguo
     mk("Hearts", "Monaco"),
     mk("Real Madrid", "Getafe"), // exact on "real" even though "castilla" would not be a loose match anyway
     mk("Lazio", "Torino"), // loosely fits both Torino fixtures
-    mk("BRIGHTON", "Universitatea Craiova", "2026-11-26T15:00:01Z"), // just outside three hours
+    mk("BRIGHTON", "Universitatea Craiova", "2026-11-27T12:00:01Z"), // just outside a whole day
     mk("Universitatea Craiova", "BRIGHTON"), // home and away reversed
     mk("Brighton Rovers", "Universitatea Craiova"), // not contained: extra word on the screenshot side
     mk("Torino", "Genoa"), // an exact fixture and a loose one: the exact one wins
@@ -301,8 +301,11 @@ Deno.test("matching levels: exact beats remembered beats loose, ties are ambiguo
   const wrongTeam = [fixture("x", "Hibernian", "AS Monaco", "2026-11-26T12:00:00Z")];
   const [wrongAlias] = matchRows([mk("Hearts", "Monaco")], wrongTeam, aliases, { anchor: false });
   assert.equal(wrongAlias.fixtureId, null);
-  // CHANGED EXPECTATION: with the rule on, "Monaco" still fits that fixture's away side, so it is matched by one team
-  assert.deepEqual([matchRows([mk("Hearts", "Monaco")], wrongTeam, aliases)[0].fixtureId], ["x"]);
+  // CHANGED EXPECTATION (2026-12-19): "Monaco" fits the away side, but "Hearts" has nothing in common with "Hibernian",
+  // so the one-team rule no longer ties them together (that is how "Roma" once got tied to "Alcione Milano").
+  assert.deepEqual([matchRows([mk("Hearts", "Monaco")], wrongTeam, aliases)[0].fixtureId], [null]);
+  // a similar spelling of the other team still anchors
+  assert.deepEqual([matchRows([mk("Hibernians", "Monaco")], wrongTeam, aliases)[0].fixtureId], ["x"]);
 });
 
 Deno.test("the matching memory keeps only names that always led to the same stored name", () => {
@@ -340,7 +343,7 @@ Deno.test("a row matches only when exactly one stored fixture fits both names an
     mk("alpha", "BETA", "2026-11-26T14:59:59Z"), // 2h59m59s after: inside
     mk("Gamma", "Delta", "2026-11-26T12:30:00Z"),
     mk("Alpha", "Beta", "2026-11-26T15:00:00Z"), // exactly 3h: inside
-    mk("Alpha", "Beta", "2026-11-26T15:00:01Z"), // 1s past: outside
+    mk("Alpha", "Beta", "2026-11-26T15:00:01Z"), // 1s past three hours: the day pass takes it
     mk("Alpha", "Beta", null),
     mk("Zeta", "Eps", "2026-11-26T12:00:00Z"),
     mk("Nobody", "Else", "2026-11-26T12:00:00Z"),
@@ -348,7 +351,10 @@ Deno.test("a row matches only when exactly one stored fixture fits both names an
   assert.equal(exact.fixtureId, "a");
   assert.deepEqual([ambiguous.fixtureId, ambiguous.reason], [null, "AMBIGUOUS"]);
   assert.equal(edge.fixtureId, "a");
-  assert.deepEqual([outside.fixtureId, outside.reason], [null, "NO_MATCH"]);
+  // CHANGED EXPECTATION (2026-12-19 day pass): printed times are often wrong by hours while the names are right, so a
+  // row 1s past three hours still matches when exactly one fixture within a day fits BOTH names; it is listed back.
+  assert.deepEqual([outside.fixtureId, outside.via], ["a", "LOOSE"]);
+  assert.match(String(outside.matchedTo), /names match; card says 15:00, stored kickoff 12:00 UTC/);
   assert.deepEqual([noTime.fixtureId, noTime.reason], [null, "NO_KICKOFF"]);
   assert.equal(swapped.fixtureId, "e");
   assert.deepEqual([unknown.fixtureId, unknown.reason], [null, "NO_MATCH"]);

@@ -369,3 +369,11 @@ Deno.test("a slate read of more than 100 rows with a rejected row still saves: s
   assert.equal(rows.length, 100);
   assert.ok(rows.every((r) => r.source_position === null));
 });
+
+Deno.test("fixtures are read page after page, so a busy two-day window is never cut at 1000", async () => {
+  const page = (n: number, from: number) => json(Array.from({ length: n }, (_, i) => ({ id: `f${from + i}`, home_team: "A", away_team: "B", kickoff_at: "x", competition_name: null })));
+  const { fn, seen } = recorder(page(1000, 0), page(250, 1000));
+  const found = await new PostgrestStore("https://p.example", KEY, fn).findFixtures("2026-12-18T00:00:00.000Z", "2026-12-21T00:00:00.000Z");
+  assert.equal(found.length, 1250);
+  assert.deepEqual(seen.map((s) => new URL(s.url).searchParams.get("offset")), ["0", "1000"]);
+});

@@ -15,7 +15,7 @@ async function post(kit: ReturnType<typeof makeKit>, update: unknown) {
 
 Deno.test("a one-team match is used, listed back for checking, stored with its method and counted", async () => {
   const kit = makeKit();
-  kit.setVision({ fixtures: [row("Zzzz Unknown", "AS Monaco"), row("Alpha", "Beta"), row("Brighton", "Universitatea Craiova")] });
+  kit.setVision({ fixtures: [row("Hearts Midlothian", "AS Monaco"), row("Alpha", "Beta"), row("Brighton", "Universitatea Craiova")] });
   kit.store.fixtures = [
     fixture("f1", "Heart of Midlothian", "AS Monaco", KICKOFF),
     fixture("f2", "Alpha", "Beta", KICKOFF),
@@ -25,7 +25,7 @@ Deno.test("a one-team match is used, listed back for checking, stored with its m
   const text = kit.tg.texts;
   assert.match(text, /Matched 3, unmatched 0/);
   assert.match(text, /Matched by one team and kickoff \(check these; I will remember them for next time\):/);
-  assert.match(text, /- Zzzz Unknown v AS Monaco = Heart of Midlothian v AS Monaco/);
+  assert.match(text, /- Hearts Midlothian v AS Monaco = Heart of Midlothian v AS Monaco/);
   assert.match(text, /Matched by name similarity/);
   assert.doesNotMatch(text, /Alpha v Beta =/);
   const rows = kit.store.intakes[0].rows;
@@ -37,7 +37,7 @@ Deno.test("a one-team match is used, listed back for checking, stored with its m
 
 Deno.test("with the one-team rule switched off by the setting, the same row is unmatched and nothing is computed", async () => {
   const off = makeKit({ anchorMatching: false });
-  off.setVision({ fixtures: [row("Zzzz Unknown", "AS Monaco")] });
+  off.setVision({ fixtures: [row("Hearts Midlothian", "AS Monaco")] });
   off.store.fixtures = [fixture("f1", "Heart of Midlothian", "AS Monaco", KICKOFF)];
   await post(off, fileMessage("photo"));
   assert.match(off.tg.texts, /Matched 0, unmatched 1/);
@@ -46,7 +46,7 @@ Deno.test("with the one-team rule switched off by the setting, the same row is u
   assert.deepEqual(off.dispatched, []);
 
   const on = makeKit({ anchorMatching: true });
-  on.setVision({ fixtures: [row("Zzzz Unknown", "AS Monaco")] });
+  on.setVision({ fixtures: [row("Hearts Midlothian", "AS Monaco")] });
   on.store.fixtures = [fixture("f1", "Heart of Midlothian", "AS Monaco", KICKOFF)];
   await post(on, fileMessage("photo"));
   assert.match(on.tg.texts, /Matched 1, unmatched 0/);
@@ -65,7 +65,7 @@ Deno.test("an unreadable matching memory still leaves the built-in seed names wo
 
 Deno.test("a pair matched by one team is remembered: the next ticket matches the other name outright", async () => {
   const first = makeKit();
-  first.setVision({ fixtures: [row("Zzzz Unknown", "AS Monaco")] });
+  first.setVision({ fixtures: [row("Hearts Midlothian", "AS Monaco")] });
   first.store.fixtures = [fixture("f1", "Heart of Midlothian", "AS Monaco", KICKOFF)];
   await post(first, fileMessage("photo"));
   assert.equal(first.store.intakes[0].rows[0].via, "ANCHOR");
@@ -73,11 +73,11 @@ Deno.test("a pair matched by one team is remembered: the next ticket matches the
   // the stored ticket is what the memory is read back from, so feed it back as history
   const second = makeKit({ anchorMatching: false });
   second.store.history = [{
-    home_team: "Zzzz Unknown",
+    home_team: "Hearts Midlothian",
     away_team: "AS Monaco",
     matched: { home_team: "Heart of Midlothian", away_team: "AS Monaco" },
   }];
-  second.setVision({ fixtures: [row("Zzzz Unknown", "AS Monaco")] });
+  second.setVision({ fixtures: [row("Hearts Midlothian", "AS Monaco")] });
   second.store.fixtures = [fixture("f9", "Heart of Midlothian", "AS Monaco", KICKOFF)];
   await post(second, fileMessage("photo"));
   assert.deepEqual(second.store.intakes[0].rows.map((r) => [r.fixtureId, r.via]), [["f9", "ALIAS"]]);

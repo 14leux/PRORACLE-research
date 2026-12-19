@@ -52,7 +52,7 @@ export interface MatchedHistoryRow {
 
 const NOISE = new Set(["fc", "cf", "afc", "sc", "ac", "fk", "sk", "bk", "the"]);
 // Words that make another team, so "X" must not match "X <word>".
-const DIFFERENT_SIDE = new Set(["women", "woman", "ladies", "w", "ii", "iii", "b", "reserves", "reserve", "res", "youth", "academy", "juniors", "junior", "jr", "castilla", "amateure", "primavera"]);
+const DIFFERENT_SIDE = new Set(["women", "woman", "ladies", "w", "ii", "iii", "b", "reserves", "reserve", "res", "youth", "academy", "juniors", "junior", "jr", "castilla", "amateure", "primavera", "next", "gen"]);
 const YOUTH = /^u\d{1,2}$/;
 // Names made only of these say too little to identify a club.
 const GENERIC = new Set([
@@ -60,6 +60,47 @@ const GENERIC = new Set([
   "dynamo", "dinamo", "olympic", "club", "sport", "deportivo", "borussia", "rangers",
 ]);
 export const MATCH_WINDOW_MS = 3 * 60 * 60 * 1000;
+/**
+ * Printed kickoff times are often wrong by hours (a different time zone, or a time from another column) while the names are
+ * right. When nothing fits both names inside the three-hour window, the names alone may decide inside this wider one, but only
+ * when exactly one fixture fits both of them: a pair of clubs does not meet twice in a day.
+ */
+export const MATCH_DAY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+function editDistance(a: string, b: string): number {
+  const prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let diag = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const up = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diag = up;
+    }
+  }
+  return prev[b.length];
+}
+
+/**
+ * True when two normalised names could be the same team written differently: a shared word, a shared four-letter word start
+ * ("waalwick" and "waalwijk"), the same letters without spaces ("ham kam" and "hamkam"), initials ("qpr" and "queens park
+ * rangers"), or a one-letter slip in a long word ("tetouan" and "tetuan"). It is a floor, not a match: it only stops two names
+ * with nothing in common from being tied together by one shared opponent.
+ */
+export function resembles(a: string, b: string): boolean {
+  const ta = a.split(" ").filter((t) => t !== ""), tb = b.split(" ").filter((t) => t !== "");
+  if (ta.length === 0 || tb.length === 0) return false;
+  const usable = (t: string) => t.length >= 3 && !GENERIC.has(t);
+  if (ta.some((t) => usable(t) && tb.includes(t))) return true;
+  const stems = (ts: string[]) => new Set(ts.filter((t) => t.length >= 4).map((t) => t.slice(0, 4)));
+  const sb = stems(tb);
+  for (const t of stems(ta)) if (sb.has(t)) return true;
+  const ja = ta.join(""), jb = tb.join("");
+  if (ja === jb) return true;
+  const initials = (ts: string[]) => ts.map((t) => t[0]).join("");
+  if ((ta.length === 1 && ja.length >= 2 && ja === initials(tb)) || (tb.length === 1 && jb.length >= 2 && jb === initials(ta))) return true;
+  return ta.some((x) => x.length >= 5 && tb.some((y) => y.length >= 5 && editDistance(x, y) <= 1));
+}
 
 export function normalizeTeam(name: string): string {
   return name
@@ -152,10 +193,35 @@ export function matchRows(
       else if (h !== null || a !== null) oneSided.push(p.f);
     }
     if (candidates.length === 0) {
+      // Nothing fits both names within three hours: the printed time may be wrong, so look at the whole day for a fixture
+      // that fits both names. Exactly one is a match (listed back with both times); two or more is AMBIGUOUS.
+      const wide: { f: StoredFixture; level: 0 | 1 | 2 }[] = [];
+      for (const p of prepared) {
+        const gap = Math.abs(p.at - at);
+        if (gap <= MATCH_WINDOW_MS || gap > MATCH_DAY_WINDOW_MS) continue;
+        const h = level(home, p.home, aliases);
+        const a = level(away, p.away, aliases);
+        if (h !== null && a !== null) wide.push({ f: p.f, level: Math.max(h, a) as 0 | 1 | 2 });
+      }
+      if (wide.length > 0) {
+        const bestWide = Math.min(...wide.map((c) => c.level));
+        const groupWide = wide.filter((c) => c.level === bestWide);
+        if (groupWide.length !== 1) return { row, fixtureId: null, reason: "AMBIGUOUS", via: null };
+        const hit = groupWide[0].f;
+        const printed = row.kickoff_at.slice(11, 16);
+        const stored = hit.kickoff_at.slice(11, 16);
+        return {
+          row, fixtureId: hit.id, reason: null, via: "LOOSE",
+          matchedTo: `${hit.home_team} v ${hit.away_team} (names match; card says ${printed}, stored kickoff ${stored} UTC)`,
+        };
+      }
       // Only when nothing fits both names does one team plus the kickoff time decide; two such fixtures is a guess.
       if (!anchorOn || oneSided.length === 0) return { row, fixtureId: null, reason: "NO_MATCH", via: null };
       if (oneSided.length > 1) return { row, fixtureId: null, reason: "AMBIGUOUS", via: null };
       const hit = oneSided[0];
+      // The unmatched name must at least resemble the fixture's other team; otherwise it is a different team ("Vysne Opatske" is not "FC Kosice").
+      const other = level(home, normalizeTeam(hit.home_team), aliases) !== null ? [away, normalizeTeam(hit.away_team)] : [home, normalizeTeam(hit.home_team)];
+      if (!resembles(other[0], other[1])) return { row, fixtureId: null, reason: "NO_MATCH", via: null };
       return { row, fixtureId: hit.id, reason: null, via: "ANCHOR", matchedTo: `${hit.home_team} v ${hit.away_team}` };
     }
     const best = Math.min(...candidates.map((c) => c.level));
@@ -187,6 +253,8 @@ export function buildAliases(history: readonly MatchedHistoryRow[], seed: Readon
     const r = normalizeTeam(raw);
     const s = normalizeTeam(stored);
     if (r === "" || s === "" || r === s) return;
+    // A pair with nothing in common is a one-team guess that went wrong ("Melbourne Victory" tied to "Busan I Park"); never remember it.
+    if (!resembles(r, s)) return;
     const targets = seen.get(r) ?? new Set<string>();
     targets.add(s);
     seen.set(r, targets);
