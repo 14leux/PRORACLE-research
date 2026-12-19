@@ -578,7 +578,8 @@ const ticketFile: Route = async (c) => {
 const answerKind = (kind: ReadKind): Route => async (c) => {
   const detailRequest = kind === "TICKET" ? (c.message.text ?? "").trim().match(/^\/ticket(?:@\w+)?\s+details(?:\s+(\S+))?\s*$/i) : null;
   if (detailRequest) {
-    const id = detailRequest[1];
+    // A reply ends "Use /ticket details fea7d9c5." and the full stop is easy to copy along: ignore trailing punctuation.
+    const id = detailRequest[1]?.replace(/[.,;:!?)\]]+$/, "");
     if (id && !/^(?:[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(id)) return c.reply("Use /ticket details, or /ticket details followed by the ticket's 8-character ID or full UUID.");
     const card = await c.deps.store.latestIntakeCard(id);
     if (card === "AMBIGUOUS") return c.reply("That ID prefix matches multiple tickets. Use the full ticket ID.");

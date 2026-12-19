@@ -53,6 +53,16 @@ Deno.test("ticket details accepts a ticket ID and refuses invalid or ambiguous I
   assert.match(ambiguous.tg.texts, /multiple tickets/);
 });
 
+Deno.test("ticket details ignores a full stop or other punctuation copied after the ID", async () => {
+  for (const text of ["/ticket details fea7d9c5.", "/ticket details fea7d9c5,", "/ticket details (fea7d9c5)"]) {
+    const kit = makeKit();
+    kit.store.intakeCard = { intakeId: "i1", ticketId: null, readCount: 1, frozen: true, rows: [{ position: 1, home: "A", away: "B", matched: true, processed: true }], rejected: [] };
+    await handleRequest(webhook(textMessage(text)), kit.deps);
+    if (text.startsWith("/ticket details (")) assert.match(kit.tg.texts, /8-character ID/, "a leading bracket is still refused");
+    else assert.doesNotMatch(kit.tg.texts, /8-character ID/, text);
+  }
+});
+
 Deno.test("ticket details preserves every position across split messages for a 100-row upload", async () => {
   const kit = makeKit();
   kit.store.intakeCard = { intakeId: "i1", ticketId: null, readCount: 100, frozen: true,
