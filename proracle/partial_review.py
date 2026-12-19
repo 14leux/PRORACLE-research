@@ -71,6 +71,10 @@ def run_partial_review(store: Any, *, now: datetime, send: Callable[[str], None]
     if portfolios is None:
         counts['market_not_deployed'] = 1
         return counts
+    # A portfolio an operator excluded (a bad read of a card that was then sent again) is not analysed or reported.
+    reader = getattr(type(store), 'partial_market_exclusions', None)
+    excluded = (reader(store) if callable(reader) else None) or set()
+    portfolios = [row for row in portfolios if str(row['intake_id']) not in excluded]
     if not portfolios:
         return counts
     if not dry_run and send is None:
