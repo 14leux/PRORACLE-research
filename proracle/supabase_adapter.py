@@ -68,6 +68,8 @@ _TABLES = frozenset(
         "experiment_weekly_log",
         "market_configs", "market_portfolios", "market_settlements", "market_messages",
         "intake_rejected_rows", "partial_market_portfolios", "partial_market_settlements", "partial_market_messages",
+        # Operator exclusions of partial portfolios (migration 20261219170000): read-only for the runtime role.
+        "partial_market_exclusions",
     }
 )
 # Database functions the adapter may call (migrations 20261210000000 and 20261211000000). Anything else is refused.

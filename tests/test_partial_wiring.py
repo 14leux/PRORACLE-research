@@ -250,3 +250,41 @@ class DuplicateCardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RealAdapterReadsTests(unittest.TestCase):
+    """The review once failed in production because a table the code read was not in the adapter's allow-list.
+    A fake store never reaches that list, so these go through the real adapter with only the network stubbed."""
+
+    def _store(self):
+        import io, json
+        from proracle.supabase_adapter import SupabaseRESTStore
+        seen = []
+
+        class Resp(io.BytesIO):
+            status = 200
+            headers = {"Content-Range": "*/0"}
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def fake_urlopen(request, timeout=None):
+            seen.append(request.full_url.split("/rest/v1/")[1].split("?")[0])
+            return Resp(json.dumps([]).encode())
+
+        return SupabaseRESTStore("https://p.example", "k"), seen, fake_urlopen
+
+    def test_every_partial_cohort_reader_passes_the_table_allow_list(self):
+        store, seen, fake = self._store()
+        with patch("proracle.supabase_adapter.urlopen", fake):
+            for name in ("partial_market_exclusions", "partial_market_portfolios",
+                         "partial_market_settlements", "partial_market_messages"):
+                self.assertEqual(getattr(store, name)() in ([], set()), True, name)
+        self.assertIn("partial_market_exclusions", seen)
+
+    def test_a_partial_review_runs_to_the_end_on_the_real_adapter(self):
+        from proracle.partial_review import run_partial_review
+        store, seen, fake = self._store()
+        with patch("proracle.supabase_adapter.urlopen", fake):
+            counts = run_partial_review(store, now=NOW, send=None, dry_run=True)
+        self.assertEqual(counts["market_errors"], 0)
+        self.assertIn("partial_market_exclusions", seen)
