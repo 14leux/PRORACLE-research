@@ -111,4 +111,7 @@ export const SAMPLE_PAIRS: readonly SamplePair[] = [
   { id: 165, printedHome: "FC Lorient", printedAway: "Stade Rennais FC", storedHome: "Lorient", storedAway: "Stade Rennais", source: "jackpot" },
   { id: 166, printedHome: "SS Arezzo", printedAway: "Calcio Padova", storedHome: "Arezzo", storedAway: "Padova", source: "jackpot" },
   { id: 167, printedHome: "FC Nordsjaelland", printedAway: "FC Copenhagen", storedHome: "FC Nordsjælland", storedAway: "FC København", source: "jackpot" },
+  // 2026-12-19 audit of the matching memory: names with nothing in common with the stored name, proved right by real tickets
+  { id: 168, printedHome: "VYSNE OPATSKE", printedAway: "SPORT PODBREZOVA", storedHome: "FC Košice", storedAway: "FK Železiarne Podbrezová", source: "listing" },
+  { id: 169, printedHome: "Al Hilal Riyadh", printedAway: "Al Draih", storedHome: "Al-Hilal", storedAway: "Diriyah", source: "listing" },
 ];

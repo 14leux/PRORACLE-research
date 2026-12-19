@@ -36,4 +36,7 @@ export const SEED_ALIAS_PAIRS: readonly (readonly [string, string])[] = [
   ["FC Copenhagen", "FC København"],
   // a renamed club: the betting site still prints the old name
   ["Saburtalo Tbilisi", "FC Iberia 1999"],
+  // names with nothing in common with the stored name (a stadium district, a transliteration): proved by real tickets
+  ["Vysne Opatske", "FC Košice"],
+  ["Al Draih", "Diriyah"],
 ];
