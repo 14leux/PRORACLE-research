@@ -243,3 +243,15 @@ Deno.test("the matching memory never keeps a pair with nothing in common", () =>
   assert.equal(mem.has("melbourne victory"), false);
   assert.equal(mem.get("qpr"), "queens park rangers");
 });
+
+Deno.test("the handler reads fixtures a day either side of the card, so the day pass can see them", async () => {
+  const { handleRequest } = await import("./handler.ts");
+  const { fileMessage, makeKit, row, webhook } = await import("./testkit.ts");
+  const kit = makeKit();
+  let range: string[] = [];
+  (kit.store as unknown as { findFixtures: (f: string, t: string) => Promise<never[]> }).findFixtures = (from, to) => { range = [from, to]; return Promise.resolve([]); };
+  kit.setVision({ fixtures: [row("Alpha", "Beta")] });
+  await handleRequest(webhook(fileMessage("photo")), kit.deps);
+  const span = Date.parse(range[1]) - Date.parse(range[0]);
+  assert.ok(span >= 48 * 3600e3, `fixture window is only ${span / 3600e3} h`);
+});

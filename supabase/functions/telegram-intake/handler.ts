@@ -28,7 +28,7 @@ import {
 } from "./commands.ts";
 import { buildEli5, marginPoints } from "./eli5.ts";
 import { eli5LuckLines, type LuckSnapshot, rulesLuckLines, scoreboardLuckLines } from "./luck.ts";
-import { buildAliases, MATCH_WINDOW_MS, matchRows, type MatchedRow, seedAliases } from "./matching.ts";
+import { buildAliases, MATCH_DAY_WINDOW_MS, matchRows, type MatchedRow, seedAliases } from "./matching.ts";
 import { canonicalRule, describeRule, parseRule } from "./rules.ts";
 import { StoreError, type AuditAction, type AuditOutcome, type DayUsage, type IntakeStore, type ReadKind, type RuleRecord, type ScoreRow, type StoredRead, type UpdateKind, type MarketRules } from "./store.ts";
 import { splitMessage, TelegramError, type TelegramApi } from "./telegram.ts";
@@ -725,8 +725,8 @@ async function readAndStore(c: Ctx, file: FileRef, kind: ReadKind, pendingUpload
   const kicks = parsed.rows.map((r) => (r.kickoff_at ? Date.parse(r.kickoff_at) : NaN)).filter((n) => !Number.isNaN(n));
   const stored = kicks.length > 0
     ? await deps.store.findFixtures(
-      new Date(Math.min(...kicks) - MATCH_WINDOW_MS).toISOString(),
-      new Date(Math.max(...kicks) + MATCH_WINDOW_MS + 1).toISOString(),
+      new Date(Math.min(...kicks) - MATCH_DAY_WINDOW_MS).toISOString(),
+      new Date(Math.max(...kicks) + MATCH_DAY_WINDOW_MS + 1).toISOString(),
     )
     : [];
   // The matching memory: names that earlier tickets already tied to stored names, read together with the

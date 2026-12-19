@@ -290,17 +290,26 @@ export class PostgrestStore implements IntakeStore {
   }
 
   async findFixtures(fromIso: string, toIso: string): Promise<StoredFixture[]> {
-    const rows = await this.rest("GET", "fixtures", {
-      query: [
-        ["select", "id,home_team,away_team,kickoff_at,competition_name"],
-        ["status", "eq.SCHEDULED"],
-        ["kickoff_at", `gte.${fromIso}`],
-        ["kickoff_at", `lt.${toIso}`],
-        ["order", "kickoff_at.asc"],
-        ["limit", "1000"],
-      ],
-    });
-    return Array.isArray(rows) ? (rows as StoredFixture[]) : [];
+    // The matching window is a day either side of the card, which can hold more than the server's 1000-row page:
+    // read page after page so the latest fixtures are never cut off.
+    const out: StoredFixture[] = [];
+    for (let offset = 0; offset < 10000; offset += 1000) {
+      const rows = await this.rest("GET", "fixtures", {
+        query: [
+          ["select", "id,home_team,away_team,kickoff_at,competition_name"],
+          ["status", "eq.SCHEDULED"],
+          ["kickoff_at", `gte.${fromIso}`],
+          ["kickoff_at", `lt.${toIso}`],
+          ["order", "kickoff_at.asc,id.asc"],
+          ["limit", "1000"],
+          ["offset", String(offset)],
+        ],
+      });
+      if (!Array.isArray(rows)) break;
+      out.push(...(rows as StoredFixture[]));
+      if (rows.length < 1000) break;
+    }
+    return out;
   }
 
   async matchedHistory(): Promise<MatchedHistoryRow[]> {
