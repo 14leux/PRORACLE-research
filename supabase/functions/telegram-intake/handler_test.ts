@@ -17,6 +17,54 @@ const ruleRec = (version: number, structure: RuleV1 = { v: 1, force_draws: { cou
 // 2026-11-26 15:00 in the default East Africa offset (+03:00) is 12:00 UTC.
 const KICKOFF = "2026-11-26T12:00:00Z";
 
+Deno.test("ticket details shows original positions and only says processing for the frozen subset", async () => {
+  const kit = makeKit();
+  kit.store.intakeCard = {
+    intakeId: "i1", ticketId: "12345678-abcd-abcd-abcd-123456789012", readCount: 3, frozen: true,
+    rows: [
+      { position: 1, home: "Alpha", away: "Beta", matched: true, processed: true },
+      { position: 3, home: "Delta", away: "Echo", matched: true, processed: false },
+    ],
+    rejected: [{ position: 2, home: "Gamma", away: null, reason: "MISSING_TEAM" }],
+  };
+  await handleRequest(webhook(textMessage("/ticket details")), kit.deps);
+  assert.match(kit.tg.texts, /1\. Alpha v Beta - processing/);
+  assert.match(kit.tg.texts, /2\. Not included: Gamma v \? \(MISSING_TEAM\)/);
+  assert.match(kit.tg.texts, /3\. Delta v Echo - matched; not in frozen subset/);
+  assert.ok(!kit.tg.texts.includes("No upload is waiting"));
+});
+
+Deno.test("ticket details warns when legacy original positions are unavailable", async () => {
+  const kit = makeKit();
+  kit.store.intakeCard = { intakeId: "i1", ticketId: null, readCount: 2, frozen: false, rows: [{ position: null, home: "Alpha", away: "Beta", matched: true, processed: false }], rejected: [] };
+  await handleRequest(webhook(textMessage("/ticket details")), kit.deps);
+  assert.match(kit.tg.texts, /Original positions are unavailable/);
+  assert.match(kit.tg.texts, /stored rows are incomplete/);
+  assert.match(kit.tg.texts, /No portfolio frozen yet/);
+});
+
+Deno.test("ticket details accepts a ticket ID and refuses invalid or ambiguous IDs", async () => {
+  const bad = makeKit();
+  await handleRequest(webhook(textMessage("/ticket details malicious")), bad.deps);
+  assert.match(bad.tg.texts, /8-character ID/);
+  const ambiguous = makeKit();
+  ambiguous.store.intakeCard = "AMBIGUOUS";
+  await handleRequest(webhook(textMessage("/ticket details 12345678")), ambiguous.deps);
+  assert.match(ambiguous.tg.texts, /multiple tickets/);
+});
+
+Deno.test("ticket details preserves every position across split messages for a 100-row upload", async () => {
+  const kit = makeKit();
+  kit.store.intakeCard = { intakeId: "i1", ticketId: null, readCount: 100, frozen: true,
+    rows: Array.from({length: 100}, (_, i) => ({position: i + 1, home: `Home ${i + 1}`, away: `Away ${i + 1}`, matched: true, processed: i < 17})), rejected: [] };
+  await handleRequest(webhook(textMessage("/ticket details")), kit.deps);
+  const all = kit.tg.sent.map((m) => m.text).join("\n");
+  assert.ok(kit.tg.sent.length > 1);
+  for (const i of [1, 17, 18, 50, 100]) assert.ok(all.includes(`${i}. Home ${i} v Away ${i}`));
+  assert.match(all, /17\. Home 17 v Away 17 - processing/);
+  assert.match(all, /18\. Home 18 v Away 18 - matched; not in frozen subset/);
+});
+
 async function post(kit: ReturnType<typeof makeKit>, update: unknown, headers?: Record<string, string>) {
   return await handleRequest(webhook(update, headers), kit.deps);
 }
@@ -66,7 +114,7 @@ Deno.test("help lists every command, every limit and every thing it cannot do, w
   for (const c of COMMANDS) assert.ok(text.includes(c.usage), `help is missing ${c.name}`);
   for (const c of CANNOT) assert.ok(text.includes(c), `help is missing: ${c}`);
   assert.ok(text.includes("At most 7 screenshot or PDF reads per UTC day"));
-  assert.ok(text.includes("At most 20 fixtures per ticket"));
+  assert.ok(text.includes("At most 100 fixtures per ticket"));
   assert.equal(text, helpText(7));
   // /start is the Telegram default entry point and shows the same list
   const start = makeKit();

@@ -43,7 +43,7 @@ export interface ParsedTicket {
   bookmaker: string | null;
   /** Rows the model returned (capped at 500), before validation. */
   rowsRead: number;
-  /** Valid rows in the order shown, at most SLATE_MAX_ROWS. A ticket's own 20-row limit is the handler's refusal. */
+  /** Valid rows in the order shown, at most SLATE_MAX_ROWS. A ticket's own row limit is the handler's refusal. */
   rows: ParsedRow[];
   /** Every other row the model returned, with the reason it was not used. */
   rejected: RejectedRow[];

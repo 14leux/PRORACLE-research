@@ -138,7 +138,7 @@ begin
         $s$insert into proracle.intake_ticket_rows (intake_id, position, home_team, away_team, home_odds, draw_odds)
            values (%L, 4, 'A', 'B', 2.0, 3.0)$s$,
         $s$insert into proracle.intake_ticket_rows (intake_id, position, home_team, away_team)
-           values (%L, 21, 'A', 'B')$s$,
+           values (%L, 101, 'A', 'B')$s$,
         $s$insert into proracle.intake_ticket_rows (intake_id, position, home_team, away_team, home_odds, draw_odds, away_odds)
            values (%L, 5, 'A', 'B', 1.0, 3.0, 3.0)$s$,
         $s$insert into proracle.intake_ticket_rows (intake_id, position, home_team, away_team)
@@ -154,7 +154,7 @@ begin
     end loop;
     foreach stmt in array array[
         $s$insert into proracle.intake_tickets (update_id, ticket_date, source_kind, vision_model, rows_read, rows_kept, rows_matched)
-           values (103, '2030-01-01', 'IMAGE', 'm', 25, 21, 0)$s$,
+           values (103, '2030-01-01', 'IMAGE', 'm', 125, 101, 0)$s$,
         $s$insert into proracle.intake_tickets (update_id, ticket_date, source_kind, vision_model, rows_read, rows_kept, rows_matched)
            values (103, '2030-01-01', 'IMAGE', 'm', 3, 2, 3)$s$,
         $s$insert into proracle.intake_tickets (update_id, ticket_date, source_kind, vision_model, rows_read, rows_kept, rows_matched)

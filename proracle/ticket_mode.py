@@ -284,17 +284,77 @@ def _freeze_market(store: Any, intake_id: str, summary: dict[str, int], reply=No
             print(f"PRORACLE market freeze failed: {type(error).__name__}", file=sys.stderr)
 
 
+def _freeze_partial(store: Any, intake_id: str, summary: dict[str, int], now: datetime, reply=None) -> None:
+    """Try the separate partial study only when the full-card study declined the card."""
+    if any(k.startswith("partial_") for k in summary):
+        return
+    if summary.get("market_errors"):
+        if reply:
+            reply("D/U/R status could not be verified. Please retry or check system status; no replacement portfolio was created.")
+        return
+    fallback = any(summary.get(k) for k in ("market_ineligible",
+                                             "market_late", "market_off", "market_not_deployed"))
+    if not fallback or not callable(getattr(type(store), "partial_source", None)):
+        return
+    from proracle.partial_freeze import run_partial_freeze
+    try:
+        summary.update(run_partial_freeze(store, intake_id, now, reply))
+    except Exception as error:
+        summary["partial_errors"] = 1
+        print(f"PRORACLE partial freeze failed: {type(error).__name__}", file=sys.stderr)
+        if reply:
+            reply("Partial-card processing could not finish. Please retry or check the system status.")
+
+
 def run_ticket_mode(
     store: Any, intake_id: str, now: datetime, reply: Callable[[str], None] | None = None
 ) -> dict[str, int]:
-    """Freeze the arms for one stored read. Idempotent: a ticket already written is left alone."""
+    """Capture eligible partial cards before model work; preserve full-card v1 when possible."""
     if not _UUID.match(intake_id):
         raise TicketModeError("the intake id is not a UUID")
-    summary = {"ticket_created": 0, "ticket_exists": 0, "ticket_skipped": 0}
+    preflight: dict[str, int] = {}
+    if callable(getattr(type(store), "partial_source", None)):
+        try:
+            capture = datetime.now(timezone.utc)
+            source = store.partial_source(intake_id, capture)
+            if source is not None:
+                ids = [row.fixture_id for row in source.rows if row.fixture_id is not None]
+                incomplete = (len(ids) != source.original_count or len(set(ids)) != len(ids)
+                              or any(row.prices is None or row.printed_kickoff is None for row in source.rows))
+                if not 15 <= source.original_count <= 19 or incomplete:
+                    preflight["market_ineligible"] = 1
+                    _freeze_partial(store, intake_id, preflight, capture, reply)
+        except Exception as error:
+            # Don't break an otherwise working v1 path; a failed partial preflight is visible.
+            preflight["partial_errors"] = 1
+            print(f"PRORACLE partial preflight failed: {type(error).__name__}", file=sys.stderr)
+            if reply:
+                reply("Partial-card processing could not finish. Please retry or check system status.")
+    try:
+        return _run_ticket_mode_inner(store, intake_id, now, reply, preflight)
+    except Exception as error:
+        # A complete v1 candidate may still use the independent market path if model work fails.
+        preflight["market_ineligible"] = 1
+        _freeze_partial(store, intake_id, preflight, datetime.now(timezone.utc), reply)
+        if preflight.get("partial_created") or preflight.get("partial_exists"):
+            print(f"PRORACLE rating ticket failed: {type(error).__name__}", file=sys.stderr)
+            if reply:
+                reply("The market-based partial portfolio was saved, but the separate rating-model ticket failed.")
+            return {"ticket_created": 0, "ticket_exists": 0, "ticket_skipped": 1,
+                    **preflight, "rating_errors": 1}
+        raise
+
+
+def _run_ticket_mode_inner(
+    store: Any, intake_id: str, now: datetime, reply: Callable[[str], None] | None,
+    preflight: dict[str, int],
+) -> dict[str, int]:
+    summary = {"ticket_created": 0, "ticket_exists": 0, "ticket_skipped": 0, **preflight}
     if store.screenshot_ticket_exists(intake_id):
         summary["ticket_exists"] = 1
         _freeze_experiment(store, intake_id, summary)
         _freeze_market(store, intake_id, summary)
+        _freeze_partial(store, intake_id, summary, datetime.now(timezone.utc), reply)
         return summary
     intake = store.intake_ticket(intake_id)
     if intake is None:
@@ -321,24 +381,28 @@ def run_ticket_mode(
     if result is None:
         summary["ticket_skipped"] = 1
         if reply:
-            reply("Nothing was frozen: no matched fixture is left that has a rating prediction and has not kicked off.")
+            reply("Rating-model picks unavailable: no matched fixture has a usable pre-kickoff prediction. Checking market-based partial analysis separately.")
+        summary["market_ineligible"] = 1
+        _freeze_partial(store, intake_id, summary, datetime.now(timezone.utc), reply)
         return summary
     if store.append_ticket(result.ticket) == "EXISTS":  # a concurrent run wrote it first
         summary["ticket_exists"] = 1
         _freeze_experiment(store, intake_id, summary)
         _freeze_market(store, intake_id, summary)
+        _freeze_partial(store, intake_id, summary, datetime.now(timezone.utc), reply)
         return summary
     summary["ticket_created"] = 1
     market_reply = []
     _freeze_market(store, intake_id, summary, market_reply.append)
-    if summary.get("market_created") or summary.get("market_exists"):
+    _freeze_partial(store, intake_id, summary, datetime.now(timezone.utc), market_reply.append)
+    if summary.get("market_created") or summary.get("market_exists") or summary.get("partial_created") or summary.get("partial_exists"):
         _freeze_experiment(store, intake_id, summary)
         if reply and market_reply:
             reply(market_reply[0])
     else:
         try:
             if reply:
-                reply(format_reply(result))
+                reply("\n\n".join([format_reply(result), *market_reply]))
         finally:
             _freeze_experiment(store, intake_id, summary)
     return summary
@@ -389,7 +453,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
             reply("I could not freeze that ticket because the database was unavailable. Nothing was changed.")
         return error.exit_code
     print("PRORACLE ticket mode complete: " + " ".join(f"{k}={v}" for k, v in summary.items()))
-    if summary.get("experiment_errors") or summary.get("market_errors"):
+    if summary.get("experiment_errors") or summary.get("market_errors") or summary.get("partial_errors") or summary.get("rating_errors"):
         # The ticket and its reply are done; only the experiment rows are missing. Re-dispatching the same intake
         # writes them from the stored ticket. Exit 4 makes the workflow run red instead of silently green.
         print("PRORACLE ticket mode: the experiment rows could not be written; run the same intake again", file=sys.stderr)

@@ -43,6 +43,15 @@ export interface MarketPortfolioDetails {
   controlScores: Record<string, number>;
 }
 
+export interface IntakeCardDetails {
+  intakeId: string;
+  ticketId: string | null;
+  readCount: number;
+  rows: { position: number | null; home: string; away: string; matched: boolean; processed: boolean; omissionReason?: string | null }[];
+  rejected: { position: number; home: string | null; away: string | null; reason: string }[];
+  frozen: boolean;
+}
+
 /** What a stored read is: a declared slip (arms frozen) or a slate (kept for testing models, nothing frozen). */
 export type ReadKind = "TICKET" | "SLATE";
 
@@ -174,6 +183,7 @@ export interface IntakeStore {
   /** The newest ticket rows that matched a stored fixture, with that fixture's names: the matching memory. */
   matchedHistory(): Promise<MatchedHistoryRow[]>;
   saveIntake(ticket: IntakeInsert, rows: readonly MatchedRow[], rejected: readonly RejectedRow[]): Promise<string>;
+  latestIntakeCard(id?: string): Promise<IntakeCardDetails | null | "AMBIGUOUS">;
   /** Keeps the Telegram file id of an upload that is waiting for "ticket or slate?" (60 minutes; no file). */
   savePending(upload: { updateId: number; fileId: string; fileType: "IMAGE" | "PDF"; fileSize: number | null }): Promise<void>;
   /** The newest upload still waiting: not expired and not yet read. Null when there is none. */
@@ -330,6 +340,57 @@ export class PostgrestStore implements IntakeStore {
     };
   }
 
+  async latestIntakeCard(id?: string): Promise<IntakeCardDetails | null | "AMBIGUOUS"> {
+    let selected: { id: string; intake_id: string } | undefined;
+    let selectedIntake: string | undefined;
+    if (id) {
+      const byId: Query = /^[0-9a-f]{8}$/i.test(id)
+        ? [["id", `gte.${id}-0000-0000-0000-000000000000`], ["id", `lte.${id}-ffff-ffff-ffff-ffffffffffff`]]
+        : [["id", `eq.${id}`]];
+      const found = await this.rest("GET", "tickets", { query: [["select", "id,intake_id"], ...byId, ["limit", "2"]] });
+      const intakeFound = await this.rest("GET", "intake_tickets", { query: [["select", "id"], ["kind", "eq.TICKET"], ...byId, ["limit", "2"]] });
+      if ((Array.isArray(found) && found.length > 1) || (Array.isArray(intakeFound) && intakeFound.length > 1)) return "AMBIGUOUS";
+      selected = Array.isArray(found) ? found[0] as { id: string; intake_id: string } | undefined : undefined;
+      const intake = Array.isArray(intakeFound) ? intakeFound[0] as { id: string } | undefined : undefined;
+      if (selected?.intake_id && intake && selected.intake_id !== intake.id) return "AMBIGUOUS";
+      selectedIntake = selected?.intake_id ?? intake?.id;
+      if (!selectedIntake) return null;
+    }
+    const query: [string, string][] = [["select", "id,rows_read"], ["kind", "eq.TICKET"]];
+    if (selectedIntake) query.push(["id", `eq.${selectedIntake}`]);
+    else query.push(["order", "received_at.desc"]);
+    query.push(["limit", "1"]);
+    const heads = await this.rest("GET", "intake_tickets", { query });
+    const h = Array.isArray(heads) ? heads[0] as { id: string; rows_read: number } | undefined : undefined;
+    if (!h) return null;
+    const [rows, rejected, tickets] = await Promise.all([
+      this.rest("GET", "intake_ticket_rows", { query: [["select", "source_position,home_team,away_team,matched_fixture_id"], ["intake_id", `eq.${h.id}`], ["order", "position.asc"], ["limit", "100"]] }),
+      this.rest("GET", "intake_rejected_rows", { query: [["select", "position,home_team,away_team,reason"], ["intake_id", `eq.${h.id}`], ["order", "position.asc"], ["limit", "500"]] }),
+      this.rest("GET", "tickets", { query: [["select", "id"], ["intake_id", `eq.${h.id}`], ["limit", "1"]] }),
+    ]);
+    const ticketId = selected?.id ?? (Array.isArray(tickets) ? (tickets[0] as { id?: string } | undefined)?.id : undefined);
+    const [portfolios, fullPortfolios] = await Promise.all([
+      this.rest("GET", "partial_market_portfolios", { query: [["select", "original_positions,omitted"], ["intake_id", `eq.${h.id}`], ["limit", "1"]] }),
+      ticketId ? this.rest("GET", "market_portfolios", { query: [["select", "fixture_ids"], ["ticket_id", `eq.${ticketId}`], ["limit", "1"]] }) : Promise.resolve([]),
+    ]);
+    const portfolio = Array.isArray(portfolios) ? portfolios[0] as { original_positions?: number[]; omitted?: { position: number; reason: string }[] } | undefined : undefined;
+    const processed = new Set(Array.isArray(portfolio?.original_positions) ? portfolio.original_positions.map(Number) : []);
+    const omissions = new Map((Array.isArray(portfolio?.omitted) ? portfolio.omitted : []).filter((o) => Number.isInteger(o.position) && typeof o.reason === "string").map((o) => [o.position, o.reason]));
+    const full = Array.isArray(fullPortfolios) ? fullPortfolios[0] as { fixture_ids?: string[] } | undefined : undefined;
+    const processedIds = new Set(Array.isArray(full?.fixture_ids) ? full.fixture_ids : []);
+    return {
+      intakeId: h.id, ticketId: ticketId ?? null, readCount: Number(h.rows_read), frozen: !!portfolio || !!full,
+      rows: (Array.isArray(rows) ? rows : []).map((r: Record<string, unknown>) => ({
+        position: r.source_position == null ? null : Number(r.source_position), home: String(r.home_team), away: String(r.away_team),
+        matched: r.matched_fixture_id != null, processed: (r.source_position != null && processed.has(Number(r.source_position))) || (typeof r.matched_fixture_id === "string" && processedIds.has(r.matched_fixture_id)), omissionReason: r.source_position == null ? null : omissions.get(Number(r.source_position)) ?? null,
+      })),
+      rejected: (Array.isArray(rejected) ? rejected : []).map((r: Record<string, unknown>) => ({
+        position: Number(r.position), home: typeof r.home_team === "string" ? r.home_team : null,
+        away: typeof r.away_team === "string" ? r.away_team : null, reason: String(r.reason),
+      })),
+    };
+  }
+
   async findRead(sha256: string): Promise<StoredRead | null> {
     const hashes = await this.rest("GET", "intake_file_hashes", {
       query: [["select", "intake_id"], ["file_sha256", `eq.${sha256}`], ["order", "created_at.desc"], ["limit", "1"]],
@@ -396,6 +457,17 @@ export class PostgrestStore implements IntakeStore {
   }
 
   async saveIntake(t: IntakeInsert, rows: readonly MatchedRow[], rejected: readonly RejectedRow[]): Promise<string> {
+  // Reconstruct the original read positions. Rejected rows are retained separately;
+  // compacting valid rows would mislabel later fixtures and associate the wrong odds.
+  const rejectedPositions = new Set(rejected.map((r) => r.position));
+  if (t.kind === "TICKET" && (rejectedPositions.size !== rejected.length || rows.length + rejected.length !== t.rowsRead ||
+      rejected.some((r) => !Number.isInteger(r.position) || r.position < 1 || r.position > t.rowsRead))) {
+    throw new StoreError(null); // never guess original positions
+  }
+  const sourcePositions: number[] = [];
+  for (let pos = 1; sourcePositions.length < rows.length; pos++) {
+    if (!rejectedPositions.has(pos)) sourcePositions.push(pos);
+  }
     const created = await this.rest("POST", "intake_tickets", {
       body: {
         update_id: t.updateId,
@@ -420,6 +492,7 @@ export class PostgrestStore implements IntakeStore {
         body: rows.map((m, i) => ({
           intake_id: id,
           position: i + 1,
+          source_position: t.kind === "TICKET" ? sourcePositions[i] : null, // slates may read >100 rows; only tickets are capped at 100
           home_team: m.row.home_team,
           away_team: m.row.away_team,
           kickoff_at: m.row.kickoff_at,

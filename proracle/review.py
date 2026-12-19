@@ -467,7 +467,12 @@ def market_ticket_ids(store):
         return set()
     try:
         rows = store.market_portfolios()
-        return {str(row["ticket_id"]) for row in rows} if rows is not None else set()
+        ids = {str(row["ticket_id"]) for row in rows} if rows is not None else set()
+        if callable(getattr(type(store), "partial_market_ticket_ids", None)):
+            partial = store.partial_market_ticket_ids()
+            if partial is not None:
+                ids.update(str(ticket_id) for ticket_id in partial)
+        return ids
     except Exception as error:
         raise MarketLookupError("market portfolio membership unavailable") from error
 
@@ -683,7 +688,24 @@ def _main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) -
         print(f"PRORACLE review complete ({mode}): " + " ".join(f"{k}={v}" for k, v in summary.items()))
     existing_code = _experiment_step(store, send, args, mode)
     market_code = _market_step(store, send, args, mode)
-    return legacy_code or existing_code or market_code
+    partial_code = _partial_step(store, send, args, mode)
+    return legacy_code or existing_code or market_code or partial_code
+
+
+def _partial_step(store: Any, send: Callable[[str], None], args: argparse.Namespace, mode: str) -> int:
+    from proracle.partial_review import run_partial_review
+
+    if not callable(getattr(type(store), "partial_market_portfolios", None)):
+        return 0
+    try:
+        summary = run_partial_review(
+            store, now=datetime.now(timezone.utc), send=None if args.dry_run else send,
+            dry_run=args.dry_run, show=print if args.show_text else None)
+    except Exception as error:
+        print(f"PRORACLE partial review stopped: {type(error).__name__}", file=sys.stderr)
+        return 4
+    print(f"PRORACLE partial review complete ({mode}): " + " ".join(f"{k}={v}" for k, v in summary.items()))
+    return 4 if summary.get("market_errors") else 0
 
 
 def _market_step(store: Any, send: Callable[[str], None], args: argparse.Namespace, mode: str) -> int:

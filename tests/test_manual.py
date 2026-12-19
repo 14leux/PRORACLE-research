@@ -25,7 +25,7 @@ def menu_commands() -> list[str]:
     for entry in entries:
         name = entry.split('"', 1)[0]
         # each entry runs up to the next `name:`; a menu entry is a `menu:` field inside it
-        if re.search(r'\bmenu: "', entry):
+        if re.search(r'\bmenu: ["`]', entry):
             names.append(name)
     return names
 
@@ -57,7 +57,7 @@ class ManualTests(unittest.TestCase):
         for text in (
             "Ticket or slate?",
             "Is this a ticket or a slate?",
-            "up to 20 fixtures",
+            "up to 100 fixtures",
             "up to 100 fixtures",
             "I did not cut it",
             "one report per ticket",
@@ -85,10 +85,10 @@ class ManualTests(unittest.TestCase):
         self.assertIn("/today", cheat_sheet())
 
     def test_the_manuals_limits_match_the_code(self) -> None:
-        for text in ("export const MAX_FIXTURES = 20;", "export const SLATE_MAX_ROWS = 100;", "export const PENDING_UPLOAD_MINUTES = 60;"):
+        for text in ("export const MAX_FIXTURES = 100;", "export const SLATE_MAX_ROWS = 100;", "export const PENDING_UPLOAD_MINUTES = 60;"):
             self.assertIn(text, COMMANDS_TS)
         sheet = cheat_sheet()
-        for text in ("20 fixtures per ticket, 100 per slate", "60 minutes"):
+        for text in ("100 fixtures per ticket, 100 per slate", "60 minutes"):
             self.assertIn(text, sheet)
 
 

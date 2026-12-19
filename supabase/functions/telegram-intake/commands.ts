@@ -12,7 +12,7 @@ export interface CommandSpec {
 }
 
 /** A ticket holds at most this many rows; a longer one is refused (never cut) with a pointer to /slate. */
-export const MAX_FIXTURES = 20;
+export const MAX_FIXTURES = 100;
 /** A slate keeps at most this many rows per read; the database enforces the same number. */
 export const SLATE_MAX_ROWS = 100;
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -39,8 +39,8 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: "ticket",
     usage: "/ticket",
     summary:
-      `Answer my question about the upload waiting (the latest one, kept ${PENDING_UPLOAD_MINUTES} minutes): read it as a ticket, a declared slip of up to ${MAX_FIXTURES} rows with frozen arms. A longer one is refused, never cut; use /slate for it. With nothing waiting I ask you to send the file first.`,
-    menu: "Read the waiting upload as a ticket (20 rows at most)",
+      `Read the waiting upload as a ticket (up to ${MAX_FIXTURES} rows). /ticket details [ID] shows the original card and frozen subset.`,
+    menu: `Read the waiting upload as a ticket (${MAX_FIXTURES} rows at most)`,
   },
   {
     name: "slate",
