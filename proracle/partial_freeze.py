@@ -174,10 +174,13 @@ def run_partial_freeze(store, intake_id: str, capture_at: datetime, reply=None) 
             reply(f"This ticket already has a frozen partial-card portfolio. Use /ticket details {source.ticket_id[:8]}.")
         elif outcome == "OTHER_COHORT":
             reply(f"This upload already has a full-card portfolio. Use /ticket details {source.ticket_id[:8]}.")
+        elif isinstance(outcome, str) and outcome.startswith("DUPLICATE "):
+            reply(f"This looks like the same card as ticket {outcome.split()[1]}, which is already counted, so no second portfolio was created. "
+                  "If the first read was wrong, ask for it to be excluded and send the card again.")
         elif outcome == "LATE":
             reply("D/U/R could not freeze: at least one selected fixture has already kicked off. No new portfolio was created.")
         elif outcome == "OFF":
             reply("D/U/R could not freeze: the configuration was disabled or changed before capture.")
         else:
             reply("D/U/R could not freeze: storage is unavailable or returned an unexpected result. Please retry or check system status.")
-    return {"partial_" + str(outcome).lower(): 1}
+    return {"partial_" + str(outcome).split()[0].lower(): 1}

@@ -1697,11 +1697,21 @@ class SupabaseRESTStore:
             if error.http_status == 404 and error.db_code == _NO_FUNCTION_CODE:
                 return None
             raise
-        if outcome not in ("CREATED", "EXISTS", "OFF", "LATE"):
+        # "DUPLICATE <first 8 characters of the counted portfolio's intake id>": this card is already counted.
+        if outcome not in ("CREATED", "EXISTS", "OFF", "LATE") and not (
+            isinstance(outcome, str) and re.fullmatch(r"DUPLICATE [0-9a-f]{8}", outcome)
+        ):
             raise SupabaseStoreError()
         return str(outcome)
 
+    def partial_market_exclusions(self):
+        """Intake ids whose partial portfolio is excluded from every analysis (None before the table exists)."""
+        rows = self._market_rows("partial_market_exclusions", "intake_id.asc")
+        return None if rows is None else {str(row["intake_id"]) for row in rows}
+
     def partial_market_portfolios(self):
+        # Every stored portfolio, excluded or not: membership of the market study does not change when one is
+        # excluded. partial_review leaves the excluded ones out of the analysis (partial_market_exclusions).
         rows = self._market_rows("partial_market_portfolios", "created_at.asc,intake_id.asc")
         return None if rows is None else [{**row, "ticket_id": row["intake_id"]} for row in rows]
 

@@ -178,5 +178,75 @@ class PartialWiringTests(unittest.TestCase):
         with patch("proracle.partial_review.run_partial_review", return_value={"market_errors": 1}):
             self.assertEqual(_partial_step(Store(), lambda _: None, args, "dry-run"), 4)
 
+class DuplicateCardTests(unittest.TestCase):
+    def test_a_duplicate_card_is_reported_with_the_counted_ticket_and_counted_as_duplicate(self):
+        from types import SimpleNamespace
+        from proracle import partial_freeze
+        card = {"fixture_ids": ["f"] * 12, "original_count": 50}
+        class S:
+            def market_config(self): return {"id": "c", "rules": {"D": 3}, "effective_at": "2026-01-01T00:00:00+00:00"}
+            def has_partial_portfolio(self, i): return False
+            def partial_source(self, *a):
+                return SimpleNamespace(rows=[], original_count=50, frozen_fixtures=[], intake_received=NOW, frozen_at=NOW, ticket_id="a7f245d8-0000")
+            def write_partial_market_portfolio(self, payload): return "DUPLICATE fea7d9c5"
+        out = []
+        with patch.object(partial_freeze, "prepare_partial", return_value=card):
+            result = partial_freeze.run_partial_freeze(S(), "a7f245d8-0000", NOW, out.append)
+        self.assertEqual(result, {"partial_duplicate": 1})
+        self.assertIn("fea7d9c5", out[0])
+        self.assertIn("same card", out[0])
+        self.assertIn("excluded", out[0])
+
+    def test_adapter_accepts_only_the_known_outcomes_and_a_well_formed_duplicate(self):
+        from proracle.supabase_adapter import SupabaseRESTStore, SupabaseStoreError
+        store = SupabaseRESTStore("https://p.example", "k")
+        for good in ("CREATED", "EXISTS", "OFF", "LATE", "DUPLICATE fea7d9c5"):
+            with patch.object(store, "_rpc", return_value=good):
+                self.assertEqual(store.write_partial_market_portfolio({}), good)
+        for bad in ("DUPLICATE", "DUPLICATE fea7d9c5; drop", "DUPLICATE FEA7D9C5", "MAYBE", None):
+            with self.subTest(bad=bad), patch.object(store, "_rpc", return_value=bad), self.assertRaises(SupabaseStoreError):
+                store.write_partial_market_portfolio({})
+
+    def test_the_adapter_reads_exclusions_and_keeps_study_membership_unchanged(self):
+        from proracle.supabase_adapter import SupabaseRESTStore
+        store = SupabaseRESTStore("https://p.example", "k")
+        rows = {
+            "partial_market_portfolios": [{"intake_id": "11111111-1111-1111-1111-111111111111"}, {"intake_id": "22222222-2222-2222-2222-222222222222"}],
+            "partial_market_exclusions": [{"intake_id": "11111111-1111-1111-1111-111111111111"}],
+        }
+        with patch.object(store, "_market_rows", side_effect=lambda table, order: rows[table]):
+            self.assertEqual(store.partial_market_exclusions(), {"11111111-1111-1111-1111-111111111111"})
+            # membership is every stored portfolio: an excluded ticket keeps its market-study message handling
+            self.assertEqual(len(store.partial_market_portfolios()), 2)
+        # before the exclusions table exists (404) there are none
+        with patch.object(store, "_market_rows", return_value=None):
+            self.assertIsNone(store.partial_market_exclusions())
+
+    def test_the_partial_review_leaves_excluded_portfolios_out(self):
+        from proracle.partial_review import run_partial_review
+        class S:
+            def partial_market_portfolios(self): return [{"intake_id": "x1", "ticket_id": "x1"}, {"intake_id": "x2", "ticket_id": "x2"}]
+            def partial_market_exclusions(self): return {"x1", "x2"}
+            def partial_market_settlements(self): raise AssertionError("nothing is left to settle")
+            def partial_market_messages(self): raise AssertionError("nothing is left to message")
+        counts = run_partial_review(S(), now=NOW, send=None, dry_run=True)
+        self.assertEqual(counts["market_portfolios"], 0)
+        self.assertEqual(counts["market_errors"], 0)
+
+    def test_the_dedupe_migration_has_its_guard_exclusions_and_rollback(self):
+        import pathlib
+        root = pathlib.Path(__file__).resolve().parents[1]
+        sql = (root / "supabase/migrations/20261219170000_partial_market_dedupe.sql").read_text(encoding="utf-8")
+        self.assertIn("partial_market_exclusions", sql)
+        self.assertIn("'DUPLICATE '", sql)
+        self.assertIn(">= 0.8*least(", sql)
+        self.assertNotIn("delete from", sql.lower())
+        self.assertIn("grant select on proracle.partial_market_exclusions to proracle_runtime,service_role", sql)
+        self.assertNotRegex(sql, r"grant\s+(?:select,\s*)?insert[^;]*partial_market_exclusions")
+        rollback = (root / "supabase/tests/rollback_partial_market_dedupe.sql").read_text(encoding="utf-8")
+        self.assertIn("refusing to roll back", rollback)
+        self.assertNotIn("'DUPLICATE '", rollback)
+
+
 if __name__ == "__main__":
     unittest.main()
