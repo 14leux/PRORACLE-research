@@ -1,0 +1,26 @@
+# Jackpot card odds
+
+`proracle/jackpot_odds.py` works out how likely each result is on a 17-match jackpot card, from the prices printed on the card. It is arithmetic only: it predicts nothing and adds no edge.
+
+## What it does
+
+1. Turns each match's three prices into home, draw and away chances, with the bookmaker's margin removed.
+2. Places up to 7 doubles where a second pick adds the most (the match with the biggest second-best chance relative to the best).
+3. Returns the chance of exactly `k` matches right, and at least `k`, on the best line, plus the number of lines and the cost.
+
+```python
+from proracle.jackpot_odds import plan, one_in
+
+p = plan(card, doubles=7)         # card: 17 rows of [home, draw, away] prices
+p.lines, p.cost                   # 128, 12672 (at 99 per line)
+one_in(p.exactly(17))             # all 17 right
+one_in(p.at_least(13))            # 13 or more right
+```
+
+## Rules it assumes
+
+SportPesa Mega Jackpot Pro as read from the site on 2026-12-21: 17 matches, at most 7 doubles, no triples, 99 per line. Prize amounts for 12 to 16 right are not published there, so `expected_return` takes a payout table from the caller. Prizes shared between winners are not modelled.
+
+## Limits
+
+The chances are only as good as the prices. Slates full of clear favourites are many times better than balanced ones, but most weeks the stake is still lost. Nothing here changes that.
