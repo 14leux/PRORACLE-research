@@ -24,3 +24,9 @@ SportPesa Mega Jackpot Pro as read from the site on 2026-12-21: 17 matches, at m
 ## Limits
 
 The chances are only as good as the prices. Slates full of clear favourites are many times better than balanced ones, but most weeks the stake is still lost. Nothing here changes that.
+
+## The card check message
+
+`proracle/jackpot_report.py` turns a card into one Telegram message: it lists every price it was given (so a misread can be caught first), says whether the slate is stronger, weaker or about typical against the six real cards checked so far, and shows cost and chances for 1, 8, 32 and 128 lines (or only what a stated budget pays for). It never tells anyone to play, leaves out prize amounts it does not know, and says most weeks the stake is lost.
+
+It is not yet connected to the screenshot intake: nothing sends it today. That wiring is a separate step.
