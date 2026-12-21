@@ -287,6 +287,16 @@ class RealAdapterReadsTests(unittest.TestCase):
             self.assertEqual(store.market_original_picks("t"), {})
         self.assertIn("ticket_arm_picks", seen)
 
+    def test_the_weekly_message_runs_to_the_end_on_the_real_adapter(self):
+        from proracle.market_weekly import run_market_weekly
+        store, seen, fake = self._store()
+        with patch("proracle.supabase_adapter.urlopen", fake):
+            summary = run_market_weekly(store, now=NOW, send=None, dry_run=True)
+        self.assertEqual(summary["weekly_ticket_errors"], 0)
+        self.assertEqual(summary["weekly_not_deployed"], 0)
+        self.assertIn("market_portfolios", seen)
+        self.assertIn("partial_market_portfolios", seen)
+
     def test_a_partial_review_runs_to_the_end_on_the_real_adapter(self):
         from proracle.partial_review import run_partial_review
         store, seen, fake = self._store()

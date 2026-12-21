@@ -69,3 +69,15 @@ still sends a message.
 
 Partial-card reviews always end with `Subset only. Not a result for the N-match card.` The freeze reply for a partial
 card carries no scores, because nothing has been played yet.
+
+## Weekly message
+
+One short message each Monday (07:00 East Africa Time) for the week before, built by `proracle/market_weekly.py`. It replaces
+the weekly message of the Draws/Underdogs experiment, uses the same send log and the same claim-then-send rule (a send that
+could not be confirmed is never repeated; one alert is raised), and is not sent for a week in which no ticket became certain.
+
+A ticket belongs to the week in which its result became certain: every result in, or no line able to reach N-4 any more.
+Tickets still open at the week's end are counted as Pending, and results that arrive after the week ended never change what
+that week said. The counts per line use the tickets decided that week; Original counts only full-card tickets, and Control is
+the best of the shuffled controls, like for like with the best of the lines. Fewest wrong is taken from fully settled tickets only.
+"Experiment to date" counts full-card tickets with every result in, out of 30.
