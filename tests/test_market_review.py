@@ -33,8 +33,9 @@ def test_revision_dedup_and_correction():
     run_market_review(store, now=NOW, send=sent.append, dry_run=False)
     run_market_review(store, now=NOW, send=sent.append, dry_run=False)
     assert len(sent) == 1 and len(store.settlements) == 1
-    assert '1/30 frozen; 1 settled; 0 excluded' in sent[0] and 'Control ' in sent[0]
-    assert 'Market 1/1, 1/1' in sent[0] and 'config c' in sent[0]
+    assert sent[0].startswith('Ticket review · 15 matches (15 settled, 0 pending)')
+    assert 'Experiment: 1/30 tickets settled' in sent[0] and 'Control: ' in sent[0]
+    assert 'Market favourites: ' in sent[0] and sent[0].endswith('Details: /market details')
     store.legs['0'] = LegResult('0', 'FINAL', 'DRAW', 'corrected', NOW, NOW - timedelta(days=2))
     run_market_review(store, now=NOW, send=sent.append, dry_run=False)
     assert len(sent) == 2 and store.settlements[-1]['revision'] == 2

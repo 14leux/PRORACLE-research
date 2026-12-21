@@ -36,19 +36,21 @@ class PartialCardTest(unittest.TestCase):
         self.assertEqual(len(card["omitted"]), 13)
         self.assertEqual(len(card["portfolio"]["entries"]), 8)
         text = result_message(card, "H" * 17)
-        self.assertIn("17 of 30 matches processed", text)
-        self.assertIn("17-fixture research tier (13/17)", text)
+        self.assertIn("30 uploaded, 17 processed", text)
+        self.assertIn("N-4 (on the 17 processed): need 13+ of 17 (max 4 wrong)", text)
         details = card_details(card, rows)
         self.assertIn("3. home3 v away3 — not included", details)
         self.assertIn("30. home30 v away30 — processing", details)
         self.assertEqual(len(details.splitlines()), 31)
 
     def test_final_message_cutoff_uses_selected_card(self):
-        score = {"scores": {"Market": 11, "D": 13}, "best": 13,
+        score = {"scores": {"Market": 11, "D": 13}, "best": 13, "control_scores": {"Market": 11, "D": 12},
                  "control_best": 12, "qualified": True, "hit90": False}
         text = _message({"status": "SETTLED", "score": score}, 17, "", 1, "id", "config", 30)
-        self.assertIn("Processed 17 of 30", text)
-        self.assertIn("Subset research cutoff (N-4, 13): yes", text)
+        self.assertIn("30 uploaded, 17 processed", text)
+        self.assertIn("need 13+ of 17", text)
+        self.assertIn("Result: Reached N-4", text)
+        self.assertIn("Subset only. Not a result for the 30-match card.", text)
 
     def test_ten_rejected_eleven_processed(self):
         rows, frozen, _ = data(10)

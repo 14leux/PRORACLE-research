@@ -13,6 +13,7 @@ from collections import Counter
 from typing import Sequence
 
 from proracle.partial_portfolio import build_portfolio, score_portfolio
+from proracle.ticket_messages import freeze_message, review_message, tally
 
 
 @dataclass(frozen=True)
@@ -99,15 +100,8 @@ def prepare_partial(*, rows: Sequence[Row], original_count: int, frozen_fixtures
 
 
 def result_message(card: dict, outcomes: str) -> str:
-    score = score_portfolio(card["portfolio"], outcomes)
-    n, original = len(outcomes), card["original_count"]
-    cutoff = n - 4
-    achieved = "reached" if score["qualified"] else "not reached"
-    return (f"Ticket review: {n} of {original} matches processed\n"
-            f"Best: {score['best']}/{n}; market: {score['scores']['Market']}/{n}; "
-            f"control: {score['control_best']}/{n}\n"
-            f"{n}-fixture research tier ({cutoff}/{n}): {achieved}\n"
-            "This evaluates the processed selection, not the original full card.")
+    score_portfolio(card["portfolio"], outcomes)  # validates the outcomes against the frozen lines
+    return review_message(tally(card["portfolio"], outcomes), original_count=card["original_count"])
 
 
 def card_details(card: dict, rows: Sequence[Row]) -> str:
@@ -168,8 +162,7 @@ def run_partial_freeze(store, intake_id: str, capture_at: datetime, reply=None) 
     if reply is not None:
         n = len(card["fixture_ids"])
         if outcome == "CREATED":
-            reply(f"Ticket processed: {n} of {card['original_count']} matches.\n"
-                  f"{n}-fixture hypothetical subset tier: {n-4}/{n} (not the original card's payout). Use /ticket details {source.ticket_id[:8]}.")
+            reply(freeze_message(card["original_count"], n, f"/ticket details {source.ticket_id[:8]}"))
         elif outcome == "EXISTS":
             reply(f"This ticket already has a frozen partial-card portfolio. Use /ticket details {source.ticket_id[:8]}.")
         elif outcome == "OTHER_COHORT":
