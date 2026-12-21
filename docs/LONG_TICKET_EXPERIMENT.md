@@ -80,6 +80,8 @@ From DECISION 280 the old per-ticket review is not sent for a ticket that has an
 Apply `supabase/migrations/20261212000000_proracle_experiment_settlement.sql` (check with `supabase/tests/verify_experiment_settlement.sql` on a disposable database; roll back with `supabase/tests/rollback_experiment_settlement.sql`, which refuses if rows exist unless `-v allow_data_loss=1`). Until it is applied the review reports `experiment_not_deployed` and does nothing.
 
 ## The weekly message
+**Superseded:** the Monday message now reports the market portfolios (see MARKET_PORTFOLIOS.md); `proracle/longticket_weekly.py` is no longer sent. The text below describes the old message.
+
 One short message summarising the slates that settled in the previous week (Monday to Sunday, East Africa Time). It is built by `proracle/longticket_weekly.py` and sent at the end of the same review run, after the per-slate step.
 
 ```

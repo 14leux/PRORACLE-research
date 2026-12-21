@@ -750,7 +750,7 @@ def _experiment_step(store: Any, send: Callable[[str], None], args: argparse.Nam
 def _weekly_step(store: Any, send: Callable[[str], None], args: argparse.Namespace, mode: str) -> int:
     """The Monday weekly message, after the per-slate step. A failure here never undoes what was sent above, and prints
     the failure's fixed label only (the logs are public). Returns 4 on a failure, 0 otherwise."""
-    from proracle.longticket_weekly import run_weekly_review
+    from proracle.market_weekly import run_market_weekly as run_weekly_review
 
     try:
         summary = run_weekly_review(
