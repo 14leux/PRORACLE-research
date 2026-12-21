@@ -306,6 +306,20 @@ def _freeze_partial(store: Any, intake_id: str, summary: dict[str, int], now: da
             reply("Partial-card processing could not finish. Please retry or check the system status.")
 
 
+def _send_jackpot_check(store: Any, intake_id: str, reply: Callable[[str], None] | None) -> None:
+    """Send the jackpot card check for a freshly stored 17-row priced card. Never lets a failure stop the freeze."""
+    if reply is None:
+        return
+    try:
+        from proracle.jackpot_check import check_message
+
+        text = check_message(store, intake_id)
+        if text:
+            reply(text)
+    except Exception as error:
+        print(f"PRORACLE jackpot check failed: {type(error).__name__}", file=sys.stderr)
+
+
 def run_ticket_mode(
     store: Any, intake_id: str, now: datetime, reply: Callable[[str], None] | None = None
 ) -> dict[str, int]:
@@ -384,6 +398,7 @@ def _run_ticket_mode_inner(
             reply("Rating-model picks unavailable: no matched fixture has a usable pre-kickoff prediction. Checking market-based partial analysis separately.")
         summary["market_ineligible"] = 1
         _freeze_partial(store, intake_id, summary, datetime.now(timezone.utc), reply)
+        _send_jackpot_check(store, intake_id, reply)
         return summary
     if store.append_ticket(result.ticket) == "EXISTS":  # a concurrent run wrote it first
         summary["ticket_exists"] = 1
@@ -405,6 +420,7 @@ def _run_ticket_mode_inner(
                 reply("\n\n".join([format_reply(result), *market_reply]))
         finally:
             _freeze_experiment(store, intake_id, summary)
+    _send_jackpot_check(store, intake_id, reply)
     return summary
 
 

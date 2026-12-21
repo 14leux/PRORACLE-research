@@ -1163,6 +1163,37 @@ class SupabaseRESTStore:
             )
         )
 
+    def jackpot_history(self, exclude_intake_id: str, limit: int = 60) -> list:
+        """Earlier fully priced 17-row cards whose every match now has a final result, newest first.
+
+        A card sent again is counted once (same set of matched fixtures), and the card being checked is left out.
+        """
+        from proracle.jackpot_check import settled_card  # local import: the check module is optional here
+
+        value, _ = self._request(
+            "GET",
+            "intake_tickets",
+            query=(("select", "id"), ("kind", "eq.TICKET"), ("rows_kept", "eq.17"),
+                   ("order", "received_at.desc"), ("limit", str(limit))),
+        )
+        tickets = [str(r["id"]) for r in self._rows(value)]
+        current = {r.get("matched_fixture_id") for r in self.intake_rows(exclude_intake_id)}
+        seen: set[frozenset] = {frozenset(current)} if None not in current else set()
+        cards = []
+        for ticket_id in tickets:
+            if ticket_id == exclude_intake_id:
+                continue
+            records = self.intake_rows(ticket_id)
+            ids = [r.get("matched_fixture_id") for r in records]
+            if None in ids or frozenset(ids) in seen:
+                continue
+            outcomes = self.current_outcomes([str(i) for i in ids])
+            card = settled_card(records, outcomes)
+            if card is not None:
+                seen.add(frozenset(ids))
+                cards.append(card)
+        return cards
+
     def screenshot_ticket_exists(self, intake_id: str) -> bool:
         value, _ = self._request(
             "GET", "tickets", query=(("select", "id,fixture_count"), ("intake_id", f"eq.{intake_id}"))
