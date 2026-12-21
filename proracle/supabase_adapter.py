@@ -1790,6 +1790,19 @@ class SupabaseRESTStore:
         return self._append_market_row("market_messages", {
             "ticket_id": ticket_id, "revision": revision, "state": state})
 
+    def market_original_picks(self, ticket_id: str) -> dict[str, str]:
+        """The model's own picks (arm A) frozen for a full-card ticket, by fixture id. Empty when it has none."""
+        rows = self._fetch_all(
+            "ticket_arm_picks",
+            (
+                ("select", "fixture_id,pick"),
+                ("ticket_id", f"eq.{ticket_id}"),
+                ("arm", "eq.A"),
+                ("order", "fixture_id.asc"),
+            ),
+        )
+        return {str(row["fixture_id"]): str(row["pick"]) for row in rows}
+
     def experiment_rows(self, ticket_id: str) -> Mapping[str, Any] | None:
         """The stored experiment rows of one ticket (slate, legs, entries, picks), for checks and reports."""
         value, _ = self._request(

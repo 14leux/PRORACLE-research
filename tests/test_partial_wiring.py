@@ -281,6 +281,12 @@ class RealAdapterReadsTests(unittest.TestCase):
                 self.assertEqual(getattr(store, name)() in ([], set()), True, name)
         self.assertIn("partial_market_exclusions", seen)
 
+    def test_the_original_picks_reader_passes_the_table_allow_list(self):
+        store, seen, fake = self._store()
+        with patch("proracle.supabase_adapter.urlopen", fake):
+            self.assertEqual(store.market_original_picks("t"), {})
+        self.assertIn("ticket_arm_picks", seen)
+
     def test_a_partial_review_runs_to_the_end_on_the_real_adapter(self):
         from proracle.partial_review import run_partial_review
         store, seen, fake = self._store()

@@ -5,7 +5,10 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from proracle import ticket_messages as msg
 from proracle.market_portfolio import score_portfolio
+
+_OUTCOME_CODES = {'HOME_WIN': 'H', 'DRAW': 'D', 'AWAY_WIN': 'A', 'H': 'H', 'D': 'D', 'A': 'A'}
 
 
 def _date(value):
@@ -45,25 +48,45 @@ def _comparison(portfolios, latest, config):
     return "\n".join(lines)
 
 
-def _message(result, n, comparison, revision, ticket, config):
+def _original_string(store, ticket, ids):
+    """The model's own picks (arm A) for the ticket's matches as H/D/A, or None when any is unavailable.
+    The Original line is only a convenience: a failure here never blocks a review."""
+    reader = getattr(store, 'market_original_picks', None)
+    if not callable(reader):
+        return None
+    try:
+        picks = reader(ticket)
+        codes = [_OUTCOME_CODES.get(str((picks or {}).get(fixture, '')).upper()[:1]) for fixture in ids]
+    except Exception:
+        return None
+    return ''.join(codes) if all(codes) else None
+
+
+def _settled_outcomes(legs, now):
+    """H/D/A for a match whose final result is already known, ? for one still waiting."""
+    out = []
+    for leg in legs:
+        known = leg.kind == 'FINAL' and (leg.available_at is None or _date(leg.available_at) <= now)
+        out.append(_OUTCOME_CODES.get(leg.outcome, msg.UNSETTLED) if known else msg.UNSETTLED)
+    return ''.join(out)
+
+
+def _message(result, n, comparison, revision, ticket, config, original_hits=None, experiment_settled=None):
     heading = f"Research portfolio {_short(ticket)} | config {_short(config)}"
     if result['status'] == 'EXCLUDED':
         return f"{heading} excluded: {result['reason']}.\n{comparison}\nUse /market details."
     score = result['score']
-    winners = ', '.join(sorted(name for name, hits in score['scores'].items() if hits == score['best']))
-    yes = lambda value: 'yes' if value else 'no'
-    target = (9*n + 9)//10
-    return (f"{heading} {'correction' if revision > 1 else 'final'}\n"
-            f"Winner(s): {winners}\n"
-            f"Best {score['best']}/{n}; Market {score['scores']['Market']}/{n}; Control {score['control_best']}/{n}\n"
-            f"Prize cutoff (N-4, {n-4}): {yes(score['qualified'])}; 90% ({target}): {yes(score['hit90'])}\n"
-            f"{comparison}\nUse /market details.")
+    tally = {'n': n, 'settled': n, 'pending': 0, 'entries': score['scores'], 'control': score['control_scores'],
+             'original': original_hits}
+    text = msg.review_message(tally, experiment_settled=experiment_settled)
+    return ('Correction: the results changed.\n' if revision > 1 else '') + text
 
 
 def run_market_review(store: Any, *, now: datetime, send: Callable[[str], None] | None,
                       dry_run: bool, show: Callable[[str], None] | None = None) -> dict[str, int]:
     counts = dict.fromkeys(('market_portfolios', 'market_settled', 'market_pending', 'market_excluded',
-                            'market_revisions', 'market_messages_sent', 'market_not_deployed', 'market_errors'), 0)
+                            'market_revisions', 'market_messages_sent', 'market_not_deployed', 'market_errors',
+                            'market_early_missed'), 0)
     portfolios = store.market_portfolios()
     if portfolios is None:
         counts['market_not_deployed'] = 1
@@ -85,6 +108,49 @@ def run_market_review(store: Any, *, now: datetime, send: Callable[[str], None] 
     claimed = {(row['ticket_id'], row['revision']) for row in messages
                if row['state'] in ('SENDING', 'SENT', 'ALERTED')}
     now = _date(now)
+
+    def settled_count(config):
+        return sum(1 for other in portfolios if other['config_id'] == config
+                   and latest.get(other['ticket_id'], {}).get('summary', {}).get('status') == 'SETTLED')
+
+    def deliver(ticket, revision, text):
+        """Show (dry run) or send one message once per ticket and revision; a send that fails is never repeated."""
+        if (ticket, revision) in claimed:
+            return
+        if dry_run:
+            if show is not None:
+                show(text)
+            return
+        if not store.record_market_message(ticket, revision, 'SENDING'):
+            return
+        claimed.add((ticket, revision))
+        try:
+            send(text)
+        except Exception:
+            store.record_market_message(ticket, revision, 'ALERTED')
+            counts['market_errors'] += 1
+            return
+        store.record_market_message(ticket, revision, 'SENT')
+        counts['market_messages_sent'] += 1
+
+    def waiting(card, ticket, ids, legs):
+        """A ticket with results still to come. Report it early only once no line can reach N-4 any more.
+        The early message holds revision 1, so the final settlement does not send a second one."""
+        counts['market_pending'] += 1
+        if ticket in latest:
+            return
+        try:
+            outcomes = _settled_outcomes(legs, now)
+            original = _original_string(store, ticket, ids)
+            tally = msg.tally(card['portfolio'], outcomes, original)
+            if not msg.missed(tally):
+                return
+            text = msg.review_message(tally, experiment_settled=settled_count(card['config_id']))
+        except ValueError:
+            return
+        counts['market_early_missed'] += 1
+        deliver(ticket, 1, text)
+
     for card in portfolios:
         counts['market_portfolios'] += 1
         try:
@@ -105,7 +171,7 @@ def run_market_review(store: Any, *, now: datetime, send: Callable[[str], None] 
             elif any(leg.kind == 'NONFINAL' and (leg.status or '').upper() == 'CANCELLED' for leg in legs):
                 result = {'status': 'EXCLUDED', 'reason': 'a fixture was cancelled'}
             elif any(leg.available_at is not None and _date(leg.available_at) > now for leg in legs):
-                counts['market_pending'] += 1
+                waiting(card, ticket, ids, legs)
                 continue
             elif all(leg.kind == 'FINAL' for leg in legs):
                 if any(leg.available_at is None or _date(leg.available_at) > deadline for leg in legs):
@@ -118,7 +184,7 @@ def run_market_review(store: Any, *, now: datetime, send: Callable[[str], None] 
             elif now > deadline:
                 result = {'status': 'EXCLUDED', 'reason': 'not settled within 14 days'}
             else:
-                counts['market_pending'] += 1
+                waiting(card, ticket, ids, legs)
                 continue
             counts['market_' + result['status'].lower()] += 1
             # Result identity includes accepted result IDs and outcomes, including corrections with unchanged score.
@@ -138,22 +204,14 @@ def run_market_review(store: Any, *, now: datetime, send: Callable[[str], None] 
             comparison = _comparison(portfolios, latest, card['config_id'])
             if (ticket, revision) in claimed:
                 continue
-            text = _message(result, len(ids), comparison, revision, ticket, card['config_id'])
-            if dry_run:
-                if show is not None:
-                    show(text)
-                continue
-            if not store.record_market_message(ticket, revision, 'SENDING'):
-                continue
-            claimed.add((ticket, revision))
-            try:
-                send(text)
-            except Exception:
-                store.record_market_message(ticket, revision, 'ALERTED')
-                counts['market_errors'] += 1
-                continue
-            store.record_market_message(ticket, revision, 'SENT')
-            counts['market_messages_sent'] += 1
+            original_hits = None
+            if result['status'] == 'SETTLED':
+                original = _original_string(store, ticket, ids)
+                if original is not None:
+                    original_hits = sum(a == b for a, b in zip(original, outcomes))
+            text = _message(result, len(ids), comparison, revision, ticket, card['config_id'],
+                            original_hits, settled_count(card['config_id']))
+            deliver(ticket, revision, text)
         except Exception:  # Per-card isolation; never log stored values or exception text.
             counts['market_errors'] += 1
     return counts

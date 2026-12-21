@@ -54,3 +54,18 @@ The scheduled review sends one compact per-card final or correction for a market
 Local concurrency check: with PGHOST set to a local disposable PostgreSQL server and the other PG connection settings pointing to that test cluster, run `python supabase/tests/verify_market_concurrency.py --disposable-template postgres` (use `--psql` to name the local binary if needed). It clones the empty, migrated test database, races two restricted-role writers for the last slot, proves rollback refuses stored evidence, and drops the temporary clone.
 
 Local schema checks: `supabase/tests/verify_market_portfolios.sql` uses synthetic data and rolls back its transactions. `supabase/tests/rollback_market_portfolios.sql` is intentionally destructive only for empty market tables and refuses if evidence exists.
+
+## Telegram message wording
+
+Reviews use one set of names: **Original** (the model's own picks, arm A; shown for full-card tickets only),
+**Market favourites** (the plain favourite on each match, the base line every D/U/R rule changes), **Control**
+(the shuffled control matched to the best line), **Best line**, **N-4** (at most four wrong) and **matches**.
+
+A ticket is reported as soon as it is certain, not only after the last result. Because more results can only add
+wrong picks, that happens for a **miss**: once every line already has more than four wrong, the message says
+`Missed N-4 (no line can reach it)`. A **reached** result waits for the last match. The early message holds the
+ticket's first message slot, so the final result does not send a second one for the same miss. A later correction
+still sends a message.
+
+Partial-card reviews always end with `Subset only. Not a result for the N-match card.` The freeze reply for a partial
+card carries no scores, because nothing has been played yet.
