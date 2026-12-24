@@ -367,3 +367,35 @@ Deno.test("fixtures are read page after page, so a busy two-day window is never 
   assert.equal(found.length, 1250);
   assert.deepEqual(seen.map((s) => new URL(s.url).searchParams.get("offset")), ["0", "1000"]);
 });
+
+const shot = (position: number, home_score: number, away_score: number) => ({
+  intake_id: "c1",
+  position,
+  source: "screenshot" as const,
+  home_score,
+  away_score,
+  outcome: home_score > away_score ? "HOME_WIN" as const : home_score < away_score ? "AWAY_WIN" as const : "DRAW" as const,
+});
+
+Deno.test("a changed screenshot score is patched on the screenshot row only", async () => {
+  const { fn, seen } = recorder(
+    json([]),
+    json([{ position: 1, home_score: 2, away_score: 0 }, { position: 2, home_score: 1, away_score: 1 }]),
+    json([{ position: 2 }]),
+  );
+  const saved = await new PostgrestStore("https://p.example", KEY, fn).saveFoundResults([shot(1, 2, 0), shot(2, 1, 2)]);
+  assert.deepEqual(saved, { added: 0, corrected: [{ position: 2, was: "1-1", now: "1-2" }], kept: [] });
+  assert.deepEqual(seen.map((s) => s.method), ["POST", "GET", "PATCH"]);
+  const url = new URL(seen[2].url);
+  assert.equal(url.searchParams.get("intake_id"), "eq.c1");
+  assert.equal(url.searchParams.get("position"), "eq.2");
+  assert.equal(url.searchParams.get("source"), "eq.screenshot");
+});
+
+Deno.test("a refused or empty patch keeps the old score and says so", async () => {
+  for (const refusal of [new Response("", { status: 403 }), json([])]) {
+    const { fn } = recorder(json([]), json([{ position: 2, home_score: 1, away_score: 1 }]), refusal);
+    const saved = await new PostgrestStore("https://p.example", KEY, fn).saveFoundResults([shot(2, 1, 2)]);
+    assert.deepEqual(saved, { added: 0, corrected: [], kept: [{ position: 2, was: "1-1" }] });
+  }
+});

@@ -2,7 +2,7 @@
 // implementation. It touches only the proracle intake and ticket tables, as service_role, and never
 // stores an image or message text.
 
-import type { FoundResult, JackpotCard } from "./jackpot_results.ts";
+import type { FoundResult, JackpotCard, SavedResults } from "./jackpot_results.ts";
 import { type LuckSnapshot, parseSnapshot } from "./luck.ts";
 import type { RuleV1 } from "./rules.ts";
 import type { MatchedHistoryRow, MatchedRow, StoredFixture } from "./matching.ts";
@@ -121,8 +121,8 @@ export interface IntakeStore {
   jackpotCards(): Promise<JackpotCard[]>;
   /** Everything /record counts: the 17-row reads, their stored results and the results found elsewhere. */
   jackpotRecord(): Promise<RecordData>;
-  /** Stores screenshot results, keeping what is already there; the number added, or null before the migration. */
-  saveFoundResults(rows: readonly FoundResult[]): Promise<number | null>;
+  /** Stores one card's screenshot results, replacing earlier screenshot scores; null before the migration. */
+  saveFoundResults(rows: readonly FoundResult[]): Promise<SavedResults | null>;
   /** The latest earlier read made from a file with this SHA-256, or null. */
   findRead(sha256: string): Promise<StoredRead | null>;
   usageToday(date: string): Promise<DayUsage>;
@@ -165,7 +165,7 @@ export class PostgrestStore implements IntakeStore {
   ) {}
 
   private async rest(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "PATCH",
     path: string,
     opts: { query?: Query; body?: unknown; prefer?: string } = {},
   ): Promise<unknown> {
@@ -325,18 +325,47 @@ export class PostgrestStore implements IntakeStore {
     return cards;
   }
 
-  async saveFoundResults(rows: readonly FoundResult[]): Promise<number | null> {
+  async saveFoundResults(rows: readonly FoundResult[]): Promise<SavedResults | null> {
+    const saved: SavedResults = { added: 0, corrected: [], kept: [] };
     try {
       const added = await this.rest("POST", "jackpot_found_results", {
         query: [["on_conflict", "intake_id,position,source"]],
         body: rows,
         prefer: "resolution=ignore-duplicates,return=representation",
       });
-      return Array.isArray(added) ? added.length : 0;
+      saved.added = Array.isArray(added) ? added.length : 0;
     } catch (error) {
       if (error instanceof StoreError && error.status === 404) return null;
       throw error;
     }
+    if (saved.added === rows.length) return saved;
+    // The rest were already there: replace those whose score differs, on screenshot rows only.
+    const card: [string, string][] = [["intake_id", `eq.${rows[0].intake_id}`], ["source", "eq.screenshot"]];
+    const stored = await this.rest("GET", "jackpot_found_results", {
+      query: [["select", "position,home_score,away_score"], ...card, ["limit", "20"]],
+    });
+    for (const old of (Array.isArray(stored) ? stored : []) as { position: number; home_score: number; away_score: number }[]) {
+      const row = rows.find((r) => r.position === Number(old.position));
+      if (!row || (row.home_score === Number(old.home_score) && row.away_score === Number(old.away_score))) continue;
+      const was = `${old.home_score}-${old.away_score}`;
+      let patched: unknown = [];
+      try {
+        patched = await this.rest("PATCH", "jackpot_found_results", {
+          query: [...card, ["position", `eq.${row.position}`]],
+          body: { home_score: row.home_score, away_score: row.away_score, outcome: row.outcome, recorded_at: new Date().toISOString() },
+          prefer: "return=representation",
+        });
+      } catch (error) {
+        // Without the update grant the database refuses; the first score stays.
+        if (!(error instanceof StoreError && (error.status === 401 || error.status === 403))) throw error;
+      }
+      if (Array.isArray(patched) && patched.length > 0) {
+        saved.corrected.push({ position: row.position, was, now: `${row.home_score}-${row.away_score}` });
+      } else {
+        saved.kept.push({ position: row.position, was });
+      }
+    }
+    return saved;
   }
 
   async latestPending(): Promise<PendingUpload | null> {

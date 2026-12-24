@@ -518,17 +518,29 @@ async function readResults(c: Ctx, file: FileRef): Promise<void> {
     await c.audit("TICKET", "REFUSED", "results fit no card");
     return c.reply("I could not match finished scores in that file to a recent jackpot card. Nothing was stored.");
   }
-  const added = await deps.store.saveFoundResults(found);
-  if (added === null) {
+  const saved = await deps.store.saveFoundResults(found);
+  if (saved === null) {
     await c.audit("TICKET", "REFUSED", "results table missing");
     return c.reply("Results from screenshots are not switched on yet. Nothing was stored.");
   }
-  await c.audit("TICKET", "OK", `results matched=${found.length} added=${added}`);
-  const numbers = found.map((f) => `${f.position} ${f.home_score}-${f.away_score}`).join(", ");
-  await c.reply(
-    `Read ${found.length} results for your jackpot card (${added} new): ${numbers}.\n` +
-      "The results provider's score is used first where it has one.",
+  const changes = saved.corrected.map((s) => `match ${s.position} was ${s.was}, now ${s.now}`);
+  const refused = saved.kept.map((s) => `match ${s.position} stays ${s.was}`);
+  // The old scores go to the audit line: it is the only record of what was replaced.
+  await c.audit(
+    "TICKET",
+    "OK",
+    `results matched=${found.length} added=${saved.added} corrected=${changes.length} kept=${refused.length}` +
+      saved.corrected.map((s) => ` ${s.position}:${s.was}>${s.now}`).join(""),
   );
+  const numbers = found.map((f) => `${f.position} ${f.home_score}-${f.away_score}`).join(", ");
+  const count = `${saved.added} new${changes.length > 0 ? `, ${changes.length} corrected` : ""}`;
+  const lines = [`Read ${found.length} results for your jackpot card (${count}): ${numbers}.`];
+  if (changes.length > 0) {
+    lines.push(`Corrected: ${changes.join("; ")}.`, "A changed score does not by itself send a new result message; /record uses it.");
+  }
+  if (refused.length > 0) lines.push(`Not replaced: ${refused.join("; ")}.`);
+  lines.push("The results provider's score is used first where it has one.");
+  await c.reply(lines.join("\n"));
 }
 
 /** /ticket and /slate: the answer to the question above, or a request to send the file first. */

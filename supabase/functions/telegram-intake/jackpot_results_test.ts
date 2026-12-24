@@ -37,6 +37,37 @@ Deno.test("a results screenshot is read, matched to the card and stored once", a
   assert.equal(kit.store.found.length, 3);
 });
 
+Deno.test("a second screenshot replaces a misread score and says what changed", async () => {
+  const kit = makeKit();
+  kit.store.cards = [card()];
+  kit.setVision({ fixtures: [finished(1, 2, 0), finished(2, 1, 1), finished(3, 0, 3)] });
+  await handleRequest(webhook(fileMessage("photo", { caption: "result", updateId: 1 })), kit.deps);
+  assert.doesNotMatch(kit.tg.sent.at(-1)!.text, /Corrected/);
+  kit.setVision({ fixtures: [finished(1, 2, 0), finished(2, 1, 2), finished(3, 0, 3)] });
+  await handleRequest(webhook(fileMessage("photo", { caption: "result", updateId: 2 })), kit.deps);
+  assert.deepEqual(kit.store.found.map((f) => [f.position, f.home_score, f.away_score, f.outcome]), [
+    [1, 2, 0, "HOME_WIN"], [2, 1, 2, "AWAY_WIN"], [3, 0, 3, "AWAY_WIN"],
+  ]);
+  const reply = kit.tg.sent.at(-1)!.text;
+  assert.match(reply, /\(0 new, 1 corrected\)/);
+  assert.match(reply, /Corrected: match 2 was 1-1, now 1-2\./);
+  assert.match(reply, /does not by itself send a new result message/);
+});
+
+Deno.test("a score that cannot be replaced is reported as kept, not as stored", async () => {
+  const kit = makeKit();
+  kit.store.cards = [card()];
+  kit.setVision({ fixtures: [finished(1, 2, 0), finished(2, 1, 1), finished(3, 0, 3)] });
+  await handleRequest(webhook(fileMessage("photo", { caption: "result", updateId: 1 })), kit.deps);
+  kit.store.updateRefused = true;
+  kit.setVision({ fixtures: [finished(1, 2, 0), finished(2, 1, 2), finished(3, 0, 3)] });
+  await handleRequest(webhook(fileMessage("photo", { caption: "result", updateId: 2 })), kit.deps);
+  assert.equal(kit.store.found[1].away_score, 1);
+  const reply = kit.tg.sent.at(-1)!.text;
+  assert.match(reply, /Not replaced: match 2 stays 1-1\./);
+  assert.doesNotMatch(reply, /Corrected/);
+});
+
 Deno.test("scores that fit no card, or a card read after kickoff, store nothing", async () => {
   const late = { ...card(), receivedAt: NOW.toISOString() };
   const rows = [finished(1, 1, 0), finished(2, 1, 0), finished(3, 1, 0)];

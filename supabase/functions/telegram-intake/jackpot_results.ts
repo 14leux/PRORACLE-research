@@ -20,6 +20,13 @@ export interface FoundResult {
   outcome: "HOME_WIN" | "DRAW" | "AWAY_WIN";
 }
 
+/** What saving did: rows added, scores replaced, and differing scores that could not be replaced. */
+export interface SavedResults {
+  added: number;
+  corrected: { position: number; was: string; now: string }[];
+  kept: { position: number; was: string }[];
+}
+
 export const MIN_CARD_MATCHES = 3;
 const MATCH_OVER_MS = 2 * 60 * 60 * 1000;
 const CARD_AGE_MS = 14 * 24 * 60 * 60 * 1000;
