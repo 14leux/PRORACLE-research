@@ -285,11 +285,11 @@ Deno.test("five rows missed on real tickets now match", () => {
   const card = (home_team: string, away_team: string, kickoff_at: string) =>
     ({ position: 1, home_team, away_team, kickoff_at, home_odds: 2, draw_odds: 3, away_odds: 3 });
   const cases = [
-    [card("BAYERN MUNICH W", "1. FC NUREMBERG W", "2026-12-11T17:30:00Z"), fixture("a", "FC Bayern München", "1. FC Nürnberg", "2026-12-11T17:30:00Z", "Frauen-Bundesliga")],
-    [card("Bayern Munich W", "Barcelona W", "2026-12-16T20:00:00Z"), fixture("b", "FC Bayern München", "Fútbol Club Barcelona", "2026-12-16T20:00:00Z", "UEFA Women's Champions League")],
-    [card("Lyon W", "Kopparbergs GO W", "2026-12-16T20:00:00Z"), fixture("c", "OL Lyonnes", "BK Häcken FF", "2026-12-16T20:00:00Z", "UEFA Women's Champions League")],
-    [card("WEST BROMWICH", "SHEFFIELD UTD", "2026-12-18T16:00:00Z"), fixture("d", "West Bromwich Albion", "Sheffield United", "2026-12-18T20:00:00Z", "Championship")],
-    [card("FENERBAHCE", "ANAGOLD 24ERZINCANSPOR", "2026-12-22T17:30:00Z"), fixture("e", "Fenerbahçe", "Erzincan Spor Kulübü", "2026-12-22T17:30:00Z", "Ziraat Turkiye Kupasi")],
+    [card("BAYERN MUNICH W", "1. FC NUREMBERG W", "2026-01-10T17:30:00Z"), fixture("a", "FC Bayern München", "1. FC Nürnberg", "2026-01-10T17:30:00Z", "Frauen-Bundesliga")],
+    [card("Bayern Munich W", "Barcelona W", "2026-01-10T20:00:00Z"), fixture("b", "FC Bayern München", "Fútbol Club Barcelona", "2026-01-10T20:00:00Z", "UEFA Women's Champions League")],
+    [card("Lyon W", "Kopparbergs GO W", "2026-01-10T20:00:00Z"), fixture("c", "OL Lyonnes", "BK Häcken FF", "2026-01-10T20:00:00Z", "UEFA Women's Champions League")],
+    [card("WEST BROMWICH", "SHEFFIELD UTD", "2026-01-10T16:00:00Z"), fixture("d", "West Bromwich Albion", "Sheffield United", "2026-01-10T20:00:00Z", "Championship")],
+    [card("FENERBAHCE", "ANAGOLD 24ERZINCANSPOR", "2026-01-10T17:30:00Z"), fixture("e", "Fenerbahçe", "Erzincan Spor Kulübü", "2026-01-10T17:30:00Z", "Ziraat Turkiye Kupasi")],
   ] as const;
   for (const [row, stored] of cases) {
     const [result] = matchRows([row], [stored], seedAliases());
