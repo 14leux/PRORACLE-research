@@ -2,6 +2,7 @@
 // implementation. It touches only the proracle intake and ticket tables, as service_role, and never
 // stores an image or message text.
 
+import type { FoundResult, JackpotCard } from "./jackpot_results.ts";
 import { type LuckSnapshot, parseSnapshot } from "./luck.ts";
 import type { RuleV1 } from "./rules.ts";
 import type { MatchedHistoryRow, MatchedRow, StoredFixture } from "./matching.ts";
@@ -188,6 +189,10 @@ export interface IntakeStore {
   savePending(upload: { updateId: number; fileId: string; fileType: "IMAGE" | "PDF"; fileSize: number | null }): Promise<void>;
   /** The newest upload still waiting: not expired and not yet read. Null when there is none. */
   latestPending(): Promise<PendingUpload | null>;
+  /** Recent 17-row ticket reads, the candidates for a results screenshot. */
+  jackpotCards(): Promise<JackpotCard[]>;
+  /** Stores screenshot results, keeping what is already there; the number added, or null before the migration. */
+  saveFoundResults(rows: readonly FoundResult[]): Promise<number | null>;
   /** The latest earlier read made from a file with this SHA-256, or null. */
   findRead(sha256: string): Promise<StoredRead | null>;
   usageToday(date: string): Promise<DayUsage>;
@@ -329,6 +334,39 @@ export class PostgrestStore implements IntakeStore {
       body: { update_id: u.updateId, file_id: u.fileId, file_type: u.fileType, file_size: u.fileSize },
       prefer: "return=minimal",
     });
+  }
+
+  async jackpotCards(): Promise<JackpotCard[]> {
+    const heads = await this.rest("GET", "intake_tickets", {
+      query: [["select", "id,received_at"], ["kind", "eq.TICKET"], ["rows_kept", "eq.17"], ["order", "received_at.desc"], ["limit", "10"]],
+    });
+    const cards: JackpotCard[] = [];
+    for (const head of Array.isArray(heads) ? heads as { id: string; received_at: string }[] : []) {
+      const rows = await this.rest("GET", "intake_ticket_rows", {
+        query: [["select", "position,home_team,away_team,kickoff_at"], ["intake_id", `eq.${head.id}`], ["order", "position.asc"], ["limit", "20"]],
+      });
+      cards.push({
+        intakeId: head.id,
+        receivedAt: head.received_at,
+        rows: (Array.isArray(rows) ? rows as { position: number; home_team: string; away_team: string; kickoff_at: string | null }[] : [])
+          .map((r) => ({ position: Number(r.position), home: r.home_team, away: r.away_team, kickoffAt: r.kickoff_at })),
+      });
+    }
+    return cards;
+  }
+
+  async saveFoundResults(rows: readonly FoundResult[]): Promise<number | null> {
+    try {
+      const added = await this.rest("POST", "jackpot_found_results", {
+        query: [["on_conflict", "intake_id,position,source"]],
+        body: rows,
+        prefer: "resolution=ignore-duplicates,return=representation",
+      });
+      return Array.isArray(added) ? added.length : 0;
+    } catch (error) {
+      if (error instanceof StoreError && error.status === 404) return null;
+      throw error;
+    }
   }
 
   async latestPending(): Promise<PendingUpload | null> {

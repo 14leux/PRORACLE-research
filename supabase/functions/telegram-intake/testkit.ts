@@ -3,6 +3,7 @@
 
 import type { Deps } from "./handler.ts";
 import { DEFAULT_TOKEN_BUDGET } from "./commands.ts";
+import type { FoundResult, JackpotCard } from "./jackpot_results.ts";
 import type { LuckSnapshot } from "./luck.ts";
 import type { MatchedHistoryRow, MatchedRow, StoredFixture } from "./matching.ts";
 import type {
@@ -89,6 +90,22 @@ export class FakeStore implements IntakeStore {
     if (used >= cap) return Promise.resolve(false);
     this.calls.set(date, used + 1);
     return Promise.resolve(true);
+  }
+
+  cards: JackpotCard[] = [];
+  found: FoundResult[] = [];
+  foundTableMissing = false;
+  jackpotCards(): Promise<JackpotCard[]> {
+    this.guard("jackpotCards");
+    return Promise.resolve(this.cards);
+  }
+
+  saveFoundResults(rows: readonly FoundResult[]): Promise<number | null> {
+    this.guard("saveFoundResults");
+    if (this.foundTableMissing) return Promise.resolve(null);
+    const added = rows.filter((r) => !this.found.some((f) => f.intake_id === r.intake_id && f.position === r.position));
+    this.found.push(...added);
+    return Promise.resolve(added.length);
   }
 
   findFixtures(): Promise<StoredFixture[]> {
