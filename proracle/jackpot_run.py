@@ -4,6 +4,10 @@ A card is a fully priced 17-row read received before its first printed kickoff. 
 (the latest read before kickoff). Results come from the stored current results of the matched fixtures; a match with
 no result shows as unknown and is never guessed. A card counts towards the card total only when all 17 are known.
 
+A match the provider does not give may be filled from jackpot_found_results (web search, or a results screenshot);
+the message says which. The result message goes on time with unknowns; when more arrive, exactly one corrected
+message follows (when the card is complete, an hour after a screenshot, or 72 hours after the last kickoff).
+
 Both messages are claim-then-send: Telegram has no idempotency key, so SENDING is written before the send and SENT
 after it, and a claimed message is never sent again. Logs carry counts only (they are public).
 """
@@ -25,6 +29,8 @@ from .review import SEND_ATTEMPTS, _send_with_retries, split_for_telegram
 ACTIVATION = datetime(2026, 12, 25, tzinfo=timezone.utc)
 RESULT_WAIT = timedelta(hours=3)  # after the last kickoff, when every followed result is in
 RESULT_DEADLINE = timedelta(hours=36)  # after the last kickoff, send with whatever is known
+SCREENSHOT_SETTLE = timedelta(hours=1)  # a results page may take several screenshots
+CORRECTION_DEADLINE = timedelta(hours=72)  # after the last kickoff, correct with whatever has arrived
 CARD_REVIEWS = (10, 30)
 BUDGET_ROWS = 128
 _CODES = {"HOME_WIN": "H", "DRAW": "D", "AWAY_WIN": "A"}
@@ -37,6 +43,8 @@ class Card:
     last_kickoff: datetime
     prices: tuple[tuple[float, float, float], ...]
     fixture_ids: tuple[Optional[str], ...]
+    names: tuple[tuple[str, str], ...] = ()
+    kickoffs: tuple[datetime, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -74,7 +82,7 @@ def cards_from(store: Any) -> list[Card]:
             continue
         slate = frozenset((h.upper(), a.upper()) for h, a in parsed[0])
         card = Card(str(header["id"]), received, max(kickoffs), tuple(parsed[1]),
-                    tuple(r.get("matched_fixture_id") for r in ordered))
+                    tuple(r.get("matched_fixture_id") for r in ordered), tuple(parsed[0]), tuple(kickoffs))
         if slate not in by_slate or card.received_at > by_slate[slate].received_at:
             by_slate[slate] = card
     return sorted((c for c in by_slate.values() if c.last_kickoff >= ACTIVATION),
@@ -100,8 +108,33 @@ def quiet_ticket_ids(store: Any) -> set[str]:
         return set()
 
 
-def score(card: Card, results: Mapping[str, str]) -> Scored:
-    outcomes = "".join(_CODES.get(results.get(f, "") if f else "", "?") for f in card.fixture_ids)
+def found_for(card: Card, rows: Sequence[Mapping[str, Any]]) -> dict[int, tuple[str, str]]:
+    """Match index -> (outcome, source) from the found results of this card. A screenshot of the bookmaker's own
+    page wins over the web."""
+    found: dict[int, tuple[str, str]] = {}
+    for row in sorted(rows, key=lambda r: r["source"] == "screenshot"):
+        if str(row["intake_id"]) == card.intake_id:
+            found[int(row["position"]) - 1] = (str(row["outcome"]), str(row["source"]))
+    return found
+
+
+def outcome_string(card: Card, results: Mapping[str, str],
+                   found: Mapping[int, tuple[str, str]] = {}) -> tuple[str, dict[str, list[int]]]:
+    """The 17 outcomes (provider first, then found) and the match numbers filled by each found source."""
+    codes, sources = [], {}
+    for index, fixture in enumerate(card.fixture_ids):
+        code = _CODES.get(results.get(fixture, "") if fixture else "", "?")
+        if code == "?" and index in found:
+            outcome, source = found[index]
+            code = _CODES.get(outcome, "?")
+            if code != "?":
+                sources.setdefault(source, []).append(index + 1)
+        codes.append(code)
+    return "".join(codes), sources
+
+
+def score(card: Card, results: Mapping[str, str], found: Mapping[int, tuple[str, str]] = {}) -> Scored:
+    outcomes, _ = outcome_string(card, results, found)
     one_row, widened = {}, {}
     for size in SIZES:
         single = build(card.prices, size, 1)
@@ -121,7 +154,7 @@ def _unknown(count: int) -> str:
     return f", {count} unknown" if count else ""
 
 
-def result_text(card: Card, scored: Scored) -> str:
+def result_text(card: Card, scored: Scored, sources: Mapping[str, Sequence[int]] = {}) -> str:
     day = card.last_kickoff.astimezone(timezone(timedelta(hours=3)))
     known = MATCHES - scored.outcomes.count("?")
     lines = [f"Jackpot result: card of {day.day} {day.strftime('%B')} ({known} of {MATCHES} results known)"]
@@ -134,8 +167,13 @@ def result_text(card: Card, scored: Scored) -> str:
     missed = scored.one_row[MATCHES][3]
     if missed:
         lines.append("Favourite missed on: " + ", ".join(f"{n} ({scored.outcomes[n - 1]})" for n in missed))
+    if sources.get("web"):
+        lines.append("Found by web search (two agreeing pages): matches " + ", ".join(map(str, sources["web"])))
+    if sources.get("screenshot"):
+        lines.append("Read from your results screenshot: matches " + ", ".join(map(str, sources["screenshot"])))
     if not scored.complete:
         lines.append("Unknown results are not guessed, so this card does not count towards the card total.")
+        lines.append("To fill them in, send a screenshot of the finished results page with the caption result.")
     return "\n".join(lines)
 
 
@@ -165,18 +203,29 @@ def _results(store: Any, card: Card) -> dict[str, str]:
     return store.current_outcomes(ids) if ids else {}
 
 
+def _found_rows(store: Any) -> list[Mapping[str, Any]]:
+    reader = getattr(store, "jackpot_found_results", None)
+    return (reader() or []) if callable(reader) else []
+
+
+def _result_log(store: Any) -> Optional[list[Mapping[str, Any]]]:
+    reader = getattr(store, "jackpot_result_log", None)
+    return reader() if callable(reader) else None
+
+
 def _deliver(record: Callable[[str], bool], send: Callable[[str], None], text: str, attempts: int,
-             sleep: Callable[[float], None]) -> Optional[bool]:
+             sleep: Callable[[float], None], states: tuple[str, str, str] = (SENDING, SENT, ALERTED)) -> Optional[bool]:
     """None when another run holds the claim, else whether it was delivered."""
-    if not record(SENDING):
+    sending, sent, alerted = states
+    if not record(sending):
         return None
     try:
         for part in split_for_telegram(text):
             _send_with_retries(send, part, attempts=attempts, sleep=sleep)
     except Exception:  # noqa: BLE001 - never resent; recorded and counted
-        record(ALERTED)
+        record(alerted)
         return False
-    record(SENT)
+    record(sent)
     return True
 
 
@@ -193,8 +242,18 @@ def run_results(store: Any, *, now: datetime, send: Optional[Callable[[str], Non
     if not dry_run and send is None:
         raise ValueError("a real run needs a way to send")
     claimed = {str(row["intake_id"]) for row in messages}
+    sent = {str(row["intake_id"]) for row in messages if row["state"] == SENT}
+    log = _result_log(store)
+    found_rows = _found_rows(store) if log is not None else []
     for card in cards_from(store):
         summary["jackpot_cards"] += 1
+        if card.intake_id in sent and log is not None:
+            delivered = _correct(store, card, log, found_rows, now=now, send=send, dry_run=dry_run, show=show,
+                                 attempts=send_attempts, sleep=sleep)
+            if delivered is True:
+                summary["jackpot_corrected"] = summary.get("jackpot_corrected", 0) + 1
+            elif delivered is False:
+                summary["jackpot_errors"] += 1
         if card.intake_id in claimed or not any(card.fixture_ids):
             continue
         results = _results(store, card)
@@ -203,11 +262,15 @@ def run_results(store: Any, *, now: datetime, send: Optional[Callable[[str], Non
         if since < RESULT_WAIT or (not followed_in and since < RESULT_DEADLINE):
             summary["jackpot_waiting"] += 1
             continue
-        text = result_text(card, score(card, results))
+        found = found_for(card, found_rows)
+        outcomes, sources = outcome_string(card, results, found)
+        text = result_text(card, score(card, results, found), sources)
         if dry_run:
             if show is not None:
                 show(text)
             continue
+        if log is not None:
+            store.record_jackpot_log(card.intake_id, "FIRST", outcomes)
         delivered = _deliver(lambda state, i=card.intake_id: store.record_jackpot_message(i, state), send, text,
                              send_attempts, sleep)
         if delivered is True:
@@ -215,6 +278,36 @@ def run_results(store: Any, *, now: datetime, send: Optional[Callable[[str], Non
         elif delivered is False:
             summary["jackpot_errors"] += 1
     return summary
+
+
+def _correct(store: Any, card: Card, log: Sequence[Mapping[str, Any]], found_rows: Sequence[Mapping[str, Any]], *,
+             now: datetime, send: Optional[Callable[[str], None]], dry_run: bool,
+             show: Optional[Callable[[str], None]], attempts: int,
+             sleep: Callable[[float], None]) -> Optional[bool]:
+    """The one corrected message of a card, once more results than the first message had have arrived."""
+    mine = {str(row["state"]): row for row in log if str(row["intake_id"]) == card.intake_id}
+    first = (mine.get("FIRST") or {}).get("outcomes")
+    if not first or "CORRECTING" in mine or "?" not in first:
+        return None
+    results = _results(store, card)
+    found = found_for(card, found_rows)
+    outcomes, sources = outcome_string(card, results, found)
+    added = [i for i in range(MATCHES) if first[i] == "?" and outcomes[i] != "?"]
+    if not added:
+        return None
+    shots = [_time(r.get("recorded_at")) for r in found_rows
+             if str(r["intake_id"]) == card.intake_id and r["source"] == "screenshot"]
+    settled = bool(shots) and all(t is not None and now - t >= SCREENSHOT_SETTLE for t in shots)
+    if "?" in outcomes and not settled and now - card.last_kickoff < CORRECTION_DEADLINE:
+        return None
+    text = "Corrected " + result_text(card, score(card, results, found), sources).replace("Jackpot", "jackpot", 1)
+    if dry_run:
+        if show is not None:
+            show(text)
+        return None
+    assert send is not None
+    return _deliver(lambda state: store.record_jackpot_log(card.intake_id, state), send, text, attempts, sleep,
+                    ("CORRECTING", "CORRECTED", "CORRECTION_ALERTED"))
 
 
 def run_weekly(store: Any, *, now: datetime, send: Optional[Callable[[str], None]], dry_run: bool,
@@ -251,7 +344,8 @@ def run_weekly(store: Any, *, now: datetime, send: Optional[Callable[[str], None
         summary["weekly_not_deployed"] = 1
         return summary
     cards = [c for c in cards_from(store) if c.last_kickoff < end_utc]
-    scored = [(c, score(c, _results(store, c))) for c in cards]
+    found_rows = _found_rows(store)
+    scored = [(c, score(c, _results(store, c), found_for(c, found_rows))) for c in cards]
     week = [s for c, s in scored if c.last_kickoff >= start_utc]
     if not week:
         summary["weekly_quiet"] = 1

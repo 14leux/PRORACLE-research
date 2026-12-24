@@ -31,6 +31,7 @@ import { buildEli5, marginPoints } from "./eli5.ts";
 import { eli5LuckLines, type LuckSnapshot, rulesLuckLines, scoreboardLuckLines } from "./luck.ts";
 import { buildAliases, MATCH_DAY_WINDOW_MS, matchRows, type MatchedRow, seedAliases } from "./matching.ts";
 import { canonicalRule, describeRule, parseRule } from "./rules.ts";
+import { matchResults, wantsResults } from "./jackpot_results.ts";
 import { StoreError, type AuditAction, type AuditOutcome, type DayUsage, type IntakeStore, type ReadKind, type RuleRecord, type ScoreRow, type StoredRead, type UpdateKind, type MarketRules } from "./store.ts";
 import { splitMessage, TelegramError, type TelegramApi } from "./telegram.ts";
 
@@ -560,6 +561,7 @@ const ticketFile: Route = async (c) => {
     await c.audit("BAD_INPUT", "REFUSED", "file too large");
     return c.reply(tooLarge);
   }
+  if (wantsResults(c.message.caption)) return await readResults(c, file);
   const kind = captionKind(c.message.caption);
   if (kind !== null) return await readAndStore(c, file, kind, null);
   // No marker: keep only the Telegram file id (60 minutes, the latest upload only) and ask. Nothing is
@@ -574,6 +576,69 @@ const ticketFile: Route = async (c) => {
       "Nothing has been read or counted against today's limits yet. Next time put the word ticket or slate in the caption and I will not ask.",
   );
 };
+
+/**
+ * A screenshot of a finished results page: read it, match it to a stored jackpot card and keep the scores.
+ * It spends one of the day's reads like any other file, and stores nothing when no card fits.
+ */
+async function readResults(c: Ctx, file: FileRef): Promise<void> {
+  const { deps } = c;
+  const today = deps.now().toISOString().slice(0, 10);
+  const bytes = await deps.telegram.download(file.fileId, MAX_FILE_BYTES);
+  if (bytes === null) {
+    await c.audit("BAD_INPUT", "REFUSED", "file too large");
+    return c.reply(tooLarge);
+  }
+  let usage: DayUsage | null = null;
+  try {
+    usage = await deps.store.usageToday(today);
+  } catch {
+    await softAudit(c, "ERROR", "ERROR", "usage unreadable");
+  }
+  if (usage !== null && usage.tokens >= deps.dailyTokenBudget) {
+    await c.audit("TOKEN_CAP", "REFUSED", `budget=${deps.dailyTokenBudget}`);
+    return c.reply("The daily reading budget is used up, so I did not read this. It resets at 00:00 UTC.");
+  }
+  if (!(await deps.store.reserveCall(today, deps.dailyCap))) {
+    await c.audit("CAP_REACHED", "REFUSED", `cap=${deps.dailyCap}`);
+    return c.reply(`The daily limit of ${deps.dailyCap} screenshot reads is used up. It resets at 00:00 UTC.`);
+  }
+  await c.reply("Reading the results now. This can take up to a minute.");
+  let parsed: ParsedTicket;
+  try {
+    const result = await deps.vision(
+      buildVisionRequest({ model: deps.model, mediaType: file.mime ?? mediaTypeOf(file.type, bytes), base64: toBase64(bytes), today }),
+    );
+    if (result.usage !== null) {
+      try {
+        await deps.store.addTokens(today, result.usage.input, result.usage.output);
+      } catch {
+        await softAudit(c, "ERROR", "ERROR", "token total not saved");
+      }
+    }
+    parsed = parseVisionOutput(result.output, { today, utcOffsetMinutes: deps.utcOffsetMinutes });
+  } catch (error) {
+    const code = error instanceof VisionError ? error.code : "ERROR";
+    await c.audit("TICKET", "ERROR", `results vision ${code}`);
+    return c.reply("I could not read that file this time. Nothing was stored. Try again with a clearer image.");
+  }
+  const found = matchResults(await deps.store.jackpotCards(), parsed.rows, deps.now());
+  if (found === null) {
+    await c.audit("TICKET", "REFUSED", "results fit no card");
+    return c.reply("I could not match finished scores in that file to a recent jackpot card. Nothing was stored.");
+  }
+  const added = await deps.store.saveFoundResults(found);
+  if (added === null) {
+    await c.audit("TICKET", "REFUSED", "results table missing");
+    return c.reply("Results from screenshots are not switched on yet. Nothing was stored.");
+  }
+  await c.audit("TICKET", "OK", `results matched=${found.length} added=${added}`);
+  const numbers = found.map((f) => `${f.position} ${f.home_score}-${f.away_score}`).join(", ");
+  await c.reply(
+    `Read ${found.length} results for your jackpot card (${added} new): ${numbers}.\n` +
+      "The results provider's score is used first where it has one.",
+  );
+}
 
 /** /ticket and /slate: the answer to the question above, or a request to send the file first. */
 const answerKind = (kind: ReadKind): Route => async (c) => {

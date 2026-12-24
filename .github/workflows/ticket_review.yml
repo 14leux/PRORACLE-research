@@ -73,6 +73,18 @@ jobs:
           if [ -n "$FROZEN_AFTER_INPUT" ]; then set -- "$@" --frozen-after "$FROZEN_AFTER_INPUT"; fi
           "$@"
 
+      - name: Search the web for jackpot results the computer has not searched (counts only; never stops a review)
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        continue-on-error: true
+        timeout-minutes: 6
+        env:
+          PRORACLE_DB_SCHEMA: proracle
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.PRORACLE_RUNTIME_JWT }}
+          SUPABASE_API_KEY: ${{ secrets.SUPABASE_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: python -m proracle.jackpot_web fallback
+
       - name: Store the luck snapshot for the bot (counts only; never stops a review)
         id: luck
         # Runs after the reviews on every scheduled run and every hand run, even a dry-run review: it sends

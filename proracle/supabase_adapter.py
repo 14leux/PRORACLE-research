@@ -66,7 +66,7 @@ _TABLES = frozenset(
         "experiment_slate_messages",
         # The weekly message's insert-only send log (migration 20261213000000).
         "experiment_weekly_log",
-        "market_configs", "market_portfolios", "market_settlements", "market_messages", "jackpot_messages",
+        "market_configs", "market_portfolios", "market_settlements", "market_messages", "jackpot_messages", "jackpot_found_results", "jackpot_result_log",
         "intake_rejected_rows", "partial_market_portfolios", "partial_market_settlements", "partial_market_messages",
         # Operator exclusions of partial portfolios (migration 20261219170000): read-only for the runtime role.
         "partial_market_exclusions",
@@ -1185,6 +1185,22 @@ class SupabaseRESTStore:
 
     def record_jackpot_message(self, intake_id: str, state: str) -> bool:
         return self._append_market_row("jackpot_messages", {"intake_id": intake_id, "state": state})
+
+    def jackpot_found_results(self) -> list[Mapping[str, Any]] | None:
+        """Results found by web search or screenshot; None until their migration is applied."""
+        return self._market_rows("jackpot_found_results", "intake_id.asc,position.asc,source.asc")
+
+    def record_jackpot_found(self, row: Mapping[str, Any]) -> bool:
+        return self._append_market_row("jackpot_found_results", row)
+
+    def jackpot_result_log(self) -> list[Mapping[str, Any]] | None:
+        return self._market_rows("jackpot_result_log", "intake_id.asc,state.asc")
+
+    def record_jackpot_log(self, intake_id: str, state: str, outcomes: str | None = None) -> bool:
+        payload: dict[str, object] = {"intake_id": intake_id, "state": state}
+        if outcomes is not None:
+            payload["outcomes"] = outcomes
+        return self._append_market_row("jackpot_result_log", payload)
 
     def screenshot_ticket_exists(self, intake_id: str) -> bool:
         value, _ = self._request(

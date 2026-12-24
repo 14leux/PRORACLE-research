@@ -17,3 +17,24 @@ SportPesa Mega Jackpot Pro, terms and conditions clause 5.3.4, read 2026-12-24: 
 A match the provider does not cover shows as unknown; it is never guessed, and that card does not count towards the card total. Only cards received before their first kickoff are scored. The result message needs migration `20261224120000_proracle_jackpot_messages.sql`; until it is applied the older reviews are still sent.
 
 For these cards the older pick list, per-ticket review and study messages are not sent; the studies keep settling in the database. Other tickets are unchanged. The daily summary is no longer sent.
+
+## Results the provider does not give
+
+Order used for each match of a jackpot card: the provider's result, then a results screenshot, then a web search.
+Found results are stored in `jackpot_found_results`, never in `results`, so they reach the card messages only.
+
+- **On your computer:** `python -m proracle.jackpot_web list --env-file <file>` prints the pending matches as JSON.
+  Search each, write `{"matches": [{"intake_id": "...", "position": 3, "pages": [{"url": "...", "home_score": 2,
+  "away_score": 1}]}]}` to a file, then run `python -m proracle.jackpot_web record <that file> --env-file <file>`.
+  Running `record` marks those cards as searched, so the job does not search them again.
+- **In GitHub:** if nothing marked a card searched 12 hours after its last kickoff, the ticket review job searches once
+  per card with the Claude API (needs the `ANTHROPIC_API_KEY` secret in the `production` environment; billed to it).
+- **Acceptance:** two different sites report the same score and no page reports another one.
+- **Screenshot:** send the finished results page to the bot with the caption `result`. At least three of its matches
+  must fit one card read before kickoff.
+
+The result message is sent on time with unknowns. One corrected message follows when the card is complete, an hour
+after a screenshot, or 72 hours after the last kickoff if something new arrived.
+
+Needs migration `20261225000000_proracle_jackpot_found_results.sql` and a redeploy of `telegram-intake`. Until the
+migration is applied, nothing changes.
