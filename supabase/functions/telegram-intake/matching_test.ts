@@ -112,7 +112,7 @@ Deno.test("every seed name is evidenced by a confirmed sample pair, and the list
   assert.ok(SEED_ALIAS_PAIRS.length >= 20 && SEED_ALIAS_PAIRS.length <= 40, `${SEED_ALIAS_PAIRS.length} seed names`);
   const keys = SEED_ALIAS_PAIRS.map(([printed]) => normalizeTeam(printed));
   assert.equal(new Set(keys).size, keys.length, "no two seed names normalise to the same key");
-  const counters = ["", " 16", " 23", " 25"]; // a market counter may follow the printed name on a listing
+  const counters = ["", " 16", " 23", " 25", " w"]; // a market counter or the women's mark may follow the printed name
   const evidenced = (printed: string, stored: string) =>
     SAMPLE_PAIRS.some((p) =>
       [[p.printedHome, p.storedHome], [p.printedAway, p.storedAway]].some(([pp, ss]) =>
@@ -148,10 +148,10 @@ function resolve(aliases: Map<string, string>, anchor: boolean) {
   return { out, right, wrong };
 }
 
-Deno.test("at least 96 of the 99 confirmed pairs resolve, none to the wrong fixture, and every match says how", () => {
-  assert.equal(SAMPLE_PAIRS.length, 99);
+Deno.test("at least 100 of the 103 confirmed pairs resolve, none to the wrong fixture, and every match says how", () => {
+  assert.equal(SAMPLE_PAIRS.length, 103);
   const all = resolve(seedAliases(), true);
-  assert.ok(all.right.size >= 96, `only ${all.right.size} of 99 resolved`);
+  assert.ok(all.right.size >= 100, `only ${all.right.size} of 103 resolved`);
   assert.equal(all.wrong, 0, "a pair matched to a different fixture");
   const vias = new Set(all.out.filter((m) => m.fixtureId !== null).map((m) => m.via));
   assert.ok(all.out.every((m) => (m.fixtureId === null) === (m.via === null || m.via === undefined)), "every match reports its method");
@@ -277,4 +277,22 @@ Deno.test("a team marked W on the card meets the same team in a women's competit
   // one W team plus the right time still needs the other name to resemble
   const [odd] = matchRows([mk("BRIGHTON W", "ARSENAL W", "2026-12-19T14:00:00Z")], [stored[1]]);
   assert.deepEqual([odd.fixtureId, odd.reason], [null, "NO_MATCH"]);
+});
+
+Deno.test("five rows missed on real tickets now match", () => {
+  const fixture = (id: string, home_team: string, away_team: string, kickoff_at: string, competition_name: string) =>
+    ({ id, home_team, away_team, kickoff_at, competition_name });
+  const card = (home_team: string, away_team: string, kickoff_at: string) =>
+    ({ position: 1, home_team, away_team, kickoff_at, home_odds: 2, draw_odds: 3, away_odds: 3 });
+  const cases = [
+    [card("BAYERN MUNICH W", "1. FC NUREMBERG W", "2026-12-11T17:30:00Z"), fixture("a", "FC Bayern München", "1. FC Nürnberg", "2026-12-11T17:30:00Z", "Frauen-Bundesliga")],
+    [card("Bayern Munich W", "Barcelona W", "2026-12-16T20:00:00Z"), fixture("b", "FC Bayern München", "Fútbol Club Barcelona", "2026-12-16T20:00:00Z", "UEFA Women's Champions League")],
+    [card("Lyon W", "Kopparbergs GO W", "2026-12-16T20:00:00Z"), fixture("c", "OL Lyonnes", "BK Häcken FF", "2026-12-16T20:00:00Z", "UEFA Women's Champions League")],
+    [card("WEST BROMWICH", "SHEFFIELD UTD", "2026-12-18T16:00:00Z"), fixture("d", "West Bromwich Albion", "Sheffield United", "2026-12-18T20:00:00Z", "Championship")],
+    [card("FENERBAHCE", "ANAGOLD 24ERZINCANSPOR", "2026-12-22T17:30:00Z"), fixture("e", "Fenerbahçe", "Erzincan Spor Kulübü", "2026-12-22T17:30:00Z", "Ziraat Turkiye Kupasi")],
+  ] as const;
+  for (const [row, stored] of cases) {
+    const [result] = matchRows([row], [stored], seedAliases());
+    assert.equal(result.fixtureId, stored.id, `${row.home_team} v ${row.away_team}`);
+  }
 });
