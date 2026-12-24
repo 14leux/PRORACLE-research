@@ -3,7 +3,7 @@
 
 import type { Deps } from "./handler.ts";
 import { DEFAULT_TOKEN_BUDGET } from "./commands.ts";
-import type { FoundResult, JackpotCard } from "./jackpot_results.ts";
+import type { FoundResult, JackpotCard, SavedResults } from "./jackpot_results.ts";
 import type { LuckSnapshot } from "./luck.ts";
 import type { MatchedHistoryRow, MatchedRow, StoredFixture } from "./matching.ts";
 import type {
@@ -87,6 +87,7 @@ export class FakeStore implements IntakeStore {
   cards: JackpotCard[] = [];
   found: FoundResult[] = [];
   foundTableMissing = false;
+  updateRefused = false;
   recordData: RecordData = { reads: [], results: new Map(), found: [] };
   jackpotRecord(): Promise<RecordData> {
     this.guard("jackpotRecord");
@@ -98,12 +99,27 @@ export class FakeStore implements IntakeStore {
     return Promise.resolve(this.cards);
   }
 
-  saveFoundResults(rows: readonly FoundResult[]): Promise<number | null> {
+  saveFoundResults(rows: readonly FoundResult[]): Promise<SavedResults | null> {
     this.guard("saveFoundResults");
     if (this.foundTableMissing) return Promise.resolve(null);
-    const added = rows.filter((r) => !this.found.some((f) => f.intake_id === r.intake_id && f.position === r.position));
-    this.found.push(...added);
-    return Promise.resolve(added.length);
+    const saved: SavedResults = { added: 0, corrected: [], kept: [] };
+    for (const r of rows) {
+      const i = this.found.findIndex((f) => f.intake_id === r.intake_id && f.position === r.position);
+      if (i < 0) {
+        this.found.push(r);
+        saved.added++;
+        continue;
+      }
+      const was = `${this.found[i].home_score}-${this.found[i].away_score}`;
+      if (was === `${r.home_score}-${r.away_score}`) continue;
+      if (this.updateRefused) {
+        saved.kept.push({ position: r.position, was });
+      } else {
+        this.found[i] = r;
+        saved.corrected.push({ position: r.position, was, now: `${r.home_score}-${r.away_score}` });
+      }
+    }
+    return Promise.resolve(saved);
   }
 
   findFixtures(): Promise<StoredFixture[]> {
