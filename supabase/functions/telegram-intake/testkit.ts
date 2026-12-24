@@ -15,11 +15,6 @@ import type {
   StoredRead,
   IntakeStore,
   RuleRecord,
-  ScoreRow,
-  SlateScoreRow,
-  TicketHitRow,
-  WindowRow,
-  TicketSummary,
   UpdateKind,
   MarketConfig,
   MarketRules,
@@ -28,6 +23,8 @@ import { StoreError } from "./store.ts";
 import type { RuleV1 } from "./rules.ts";
 import type { RejectedRow, TokenUsage, VisionResult } from "./vision.ts";
 import { type MenuEntry, type TelegramApi, TelegramError } from "./telegram.ts";
+
+import type { RecordData } from "./jackpot_record.ts";
 
 export const SECRET = "placeholder-webhook-secret";
 export const ALLOWED = "424242";
@@ -53,11 +50,6 @@ export class FakeStore implements IntakeStore {
   pending: RuleRecord | null = null;
   retiring: RuleRecord | null = null;
   events: string[] = [];
-  tickets: TicketSummary[] = [];
-  score: ScoreRow[] = [];
-  windows: WindowRow[] = [];
-  hits: TicketHitRow[] = [];
-  slate: SlateScoreRow | null = null;
   luck: LuckSnapshot | null = null;
   market: MarketConfig | null = null;
   marketDetails: import("./store.ts").MarketPortfolioDetails | null = null;
@@ -95,6 +87,12 @@ export class FakeStore implements IntakeStore {
   cards: JackpotCard[] = [];
   found: FoundResult[] = [];
   foundTableMissing = false;
+  recordData: RecordData = { reads: [], results: new Map(), found: [] };
+  jackpotRecord(): Promise<RecordData> {
+    this.guard("jackpotRecord");
+    return Promise.resolve(this.recordData);
+  }
+
   jackpotCards(): Promise<JackpotCard[]> {
     this.guard("jackpotCards");
     return Promise.resolve(this.cards);
@@ -245,31 +243,6 @@ export class FakeStore implements IntakeStore {
     this.pending = null;
     this.events.push(`DECLINED v${rule.version}`);
     return Promise.resolve();
-  }
-
-  ticketsForDate(): Promise<TicketSummary[]> {
-    this.guard("ticketsForDate");
-    return Promise.resolve(this.tickets);
-  }
-
-  scoreboard(): Promise<ScoreRow[]> {
-    this.guard("scoreboard");
-    return Promise.resolve(this.score);
-  }
-
-  windowSummary(): Promise<WindowRow[]> {
-    this.guard("windowSummary");
-    return Promise.resolve(this.windows);
-  }
-
-  ticketHits(): Promise<TicketHitRow[]> {
-    this.guard("ticketHits");
-    return Promise.resolve(this.hits);
-  }
-
-  slateScore(): Promise<SlateScoreRow | null> {
-    this.guard("slateScore");
-    return Promise.resolve(this.slate);
   }
 
   luckSnapshot(): Promise<LuckSnapshot | null> {

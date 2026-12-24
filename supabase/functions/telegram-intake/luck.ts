@@ -57,17 +57,6 @@ export function ageText(computedAt: string, now: Date): string {
 
 const stamp = (s: LuckSnapshot, now: Date): string => `(worked out ${ageText(s.computed_at, now)} ago)`;
 
-/** One luck sentence per arm, all tickets together (the snapshot counts each fixture once per arm). */
-export function scoreboardLuckLines(s: LuckSnapshot | null, now: Date): string[] {
-  if (s === null) return [NOT_COMPUTED];
-  const labels = Object.keys(s.payload.arms);
-  if (labels.length === 0) return [`Luck check ${stamp(s, now)}: no settled ticket picks yet.`];
-  return [
-    `Luck check, all tickets together, each fixture once per arm ${stamp(s, now)}. A hit rate is only better than chance when it says so below:`,
-    ...labels.map((label) => `- ${s.payload.arms[label].line}`),
-  ];
-}
-
 /** For each active rule: how it fares against the model pick where the two differ. */
 export function rulesLuckLines(s: LuckSnapshot | null, now: Date, versions: readonly number[]): string[] {
   if (s === null) return [NOT_COMPUTED];
@@ -80,8 +69,3 @@ export function rulesLuckLines(s: LuckSnapshot | null, now: Date, versions: read
   return lines;
 }
 
-/** The plain-language summary's luck lines: one summary line and one slate line. */
-export function eli5LuckLines(s: LuckSnapshot | null, now: Date): string[] {
-  if (s === null) return [NOT_COMPUTED];
-  return [`Luck check ${stamp(s, now)}: ${s.payload.summary}`, `Slates: ${s.payload.slate.line}`];
-}

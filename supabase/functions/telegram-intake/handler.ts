@@ -27,12 +27,12 @@ import {
   PENDING_UPLOAD_MINUTES,
   SLATE_MAX_ROWS,
 } from "./commands.ts";
-import { buildEli5, marginPoints } from "./eli5.ts";
-import { eli5LuckLines, type LuckSnapshot, rulesLuckLines, scoreboardLuckLines } from "./luck.ts";
+import { type LuckSnapshot, rulesLuckLines } from "./luck.ts";
 import { buildAliases, MATCH_DAY_WINDOW_MS, matchRows, type MatchedRow, seedAliases } from "./matching.ts";
 import { canonicalRule, describeRule, parseRule } from "./rules.ts";
+import { recordText } from "./jackpot_record.ts";
 import { matchResults, wantsResults } from "./jackpot_results.ts";
-import { StoreError, type AuditAction, type AuditOutcome, type DayUsage, type IntakeStore, type ReadKind, type RuleRecord, type ScoreRow, type StoredRead, type UpdateKind, type MarketRules } from "./store.ts";
+import { StoreError, type AuditAction, type AuditOutcome, type DayUsage, type IntakeStore, type ReadKind, type RuleRecord, type StoredRead, type UpdateKind, type MarketRules } from "./store.ts";
 import { splitMessage, TelegramError, type TelegramApi } from "./telegram.ts";
 
 export interface Deps {
@@ -126,29 +126,8 @@ export function captionKind(caption: string | undefined): ReadKind | null {
   return ticket === slate ? null : ticket ? "TICKET" : "SLATE";
 }
 
-const LABEL = { HOME_WIN: "home", DRAW: "draw", AWAY_WIN: "away" } as Record<string, string>;
-const label = (pick: string) => LABEL[pick] ?? pick;
-
-function pct(n: number, d: number): string {
-  return d === 0 ? "n/a" : `${((100 * n) / d).toFixed(1)}%`;
-}
-
-/** "B3" for arm B of rule v3; arms A and C keep their letter. */
-export const armLabel = (arm: string, version: string): string =>
-  arm === "B" ? `B${version.replace(/^rule-v/, "")}` : arm;
-
-/** A, then B2, B10 ... in version order (numerically), then C. */
-export function compareArms(a: string, b: string): number {
-  const x = a[0], y = b[0];
-  if (x !== y) return x < y ? -1 : 1;
-  return (Number(a.slice(1)) || 0) - (Number(b.slice(1)) || 0);
-}
 
 const versionsOf = (rules: readonly RuleRecord[]): string => rules.map((r) => `v${r.version}`).join(", ");
-
-// A rough 95% margin of error for one hit rate (1.96 * sqrt(p(1-p)/n) with p = 0.5, in points).
-const margin = (n: number): string => `±${marginPoints(n)} pts`;
-const MIN_SETTLED_NOTE = 20;
 
 type Route = (ctx: Ctx) => Promise<void>;
 interface Ctx {
@@ -417,51 +396,6 @@ const rules: Route = async (c) => {
   await c.reply(lines.join("\n"));
 };
 
-const today: Route = async (c) => {
-  const today = c.deps.now().toISOString().slice(0, 10);
-  const tickets = await c.deps.store.ticketsForDate(today);
-  await c.audit("VIEW", "OK", "today");
-  if (tickets.length === 0) return c.reply(`No tickets for ${today} (UTC) yet.`);
-  const out: string[] = [];
-  for (const t of tickets) {
-    out.push(`${t.kind === "SIMULATED" ? "Simulated" : "Screenshot"} ticket, ${t.fixtureCount} fixtures:`);
-    const byFixture = new Map<string, { arm: string; text: string }[]>();
-    for (const p of t.picks) {
-      const key = `${p.home} v ${p.away}`;
-      const mark = p.forced || p.adjustment === "FORCED_DRAW" ? " (forced)" : p.adjustment === "REVERSED" ? " (reversed)" : "";
-      const arm = armLabel(p.arm, p.armVersion);
-      byFixture.set(key, [...(byFixture.get(key) ?? []), { arm, text: `${arm} ${label(p.pick)}${mark}` }]);
-    }
-    for (const [fixture, picks] of byFixture) {
-      out.push(`- ${fixture}: ${[...picks].sort((a, b) => compareArms(a.arm, b.arm)).map((x) => x.text).join(" | ")}`);
-    }
-  }
-  await c.reply(out.join("\n"));
-};
-
-function scoreLines(kind: string, rows: readonly ScoreRow[]): string[] {
-  const lines = [`${kind === "SIMULATED" ? "Simulated" : "Screenshot"} tickets:`];
-  const ordered = [...rows].sort((a, b) => compareArms(armLabel(a.arm, a.arm_version), armLabel(b.arm, b.arm_version)));
-  for (const r of ordered) {
-    const name = r.arm === "A" ? "A (rating model)" : r.arm === "C" ? "C (draw-score-v1)" : `${armLabel(r.arm, r.arm_version)} (rule v${r.arm_version.replace(/^rule-v/, "")})`;
-    lines.push(
-      `- ${name}: ${r.picks_right} of ${r.picks_settled} right (${pct(r.picks_right, r.picks_settled)}, ${margin(r.picks_settled)}) over ${r.tickets} ticket(s)`,
-    );
-    if (r.arm !== "A") {
-      lines.push(`  Same fixtures: A ${r.a_right_same_fixtures} right${r.arm === "B" ? `, C ${r.c_right_same_fixtures} right` : ""}`);
-    }
-    if (r.adjusted_settled > 0) {
-      lines.push(
-        `  Where it differs from A by design: ${r.adjusted_settled} settled, it was right ${r.adjusted_right} times and A ${r.a_right_on_adjusted}`,
-      );
-    } else if (r.arm !== "A") {
-      lines.push("  It has not differed from A on a settled pick yet");
-    }
-    if (r.picks_settled < MIN_SETTLED_NOTE) lines.push(`  Only ${r.picks_settled} settled picks: too few to read much into`);
-  }
-  return lines;
-}
-
 const LUCK_UNAVAILABLE = "Luck check: could not be read this time.";
 
 /** The newest luck snapshot; a read failure never stops the reply it is added to. */
@@ -473,53 +407,10 @@ async function readLuck(c: { deps: { store: IntakeStore } }): Promise<{ snapshot
   }
 }
 
-const scoreboard: Route = async (c) => {
-  const rows = await c.deps.store.scoreboard();
-  await c.audit("VIEW", "OK", "scoreboard");
-  if (rows.length === 0) return c.reply("No settled ticket picks yet.");
-  const kinds = [...new Set(rows.map((r) => r.ticket_kind))].sort();
-  // One message per ticket kind, so five rules never push a message past Telegram's length limit.
-  for (const [i, kind] of kinds.entries()) {
-    const lines = i === 0
-      ? [
-        "Hit rates on settled picks of complete tickets (a calibration report card, not evidence of an edge). " +
-        "The ± is a rough 95% margin for one hit rate: a gap smaller than it is most likely noise.",
-        "",
-      ]
-      : [];
-    const block = [...lines, ...scoreLines(kind, rows.filter((r) => r.ticket_kind === kind))].join("\n");
-    if (i < kinds.length - 1) {
-      await c.reply(block);
-    } else {
-      // The luck check rides at the end of the last message (a long one is split by the reply), so the count of messages stays one per kind.
-      const luck = await readLuck(c);
-      await c.reply(`${block}\n\n${(luck.unavailable ? [LUCK_UNAVAILABLE] : scoreboardLuckLines(luck.snapshot, c.deps.now())).join("\n")}`);
-    }
-  }
-};
-
-/** /eli5: the performance message in plain words, from the scoreboard, the window summary, the ticket hits and the slate counts. */
-const eli5: Route = async (c) => {
-  const [score, windows] = await Promise.all([c.deps.store.scoreboard(), c.deps.store.windowSummary()]);
-  // The slate line and the ticket check are bonuses: if their views cannot be read, the rest still goes out.
-  let slate = null;
-  let hits = null;
-  let notes = "";
-  try {
-    slate = await c.deps.store.slateScore();
-  } catch {
-    notes += " (slate counts unavailable)";
-  }
-  try {
-    hits = await c.deps.store.ticketHits();
-  } catch {
-    notes += " (ticket check unavailable)";
-  }
-  const luck = await readLuck(c);
-  if (luck.unavailable) notes += " (luck check unavailable)";
-  await c.audit("ELI5", "OK", `arms=${new Set(score.map((r) => r.arm_version)).size}${notes}`);
-  const text = buildEli5(score, windows, slate, hits, c.deps.now());
-  await c.reply(`${text}\n\n${(luck.unavailable ? [LUCK_UNAVAILABLE] : eli5LuckLines(luck.snapshot, c.deps.now())).join("\n")}`);
+const record: Route = async (c) => {
+  const data = await c.deps.store.jackpotRecord();
+  await c.audit("VIEW", "OK", "record");
+  await c.reply(recordText(data, c.deps.now()));
 };
 
 interface FileRef {
@@ -571,7 +462,7 @@ const ticketFile: Route = async (c) => {
   await c.reply(
     "Is this a ticket or a slate?\n" +
       `- Ticket: a slip you declared, up to ${MAX_FIXTURES} rows. I match it, freeze arms A, B and C before kickoff and review it after the games.\n` +
-      `- Slate: any size, up to ${SLATE_MAX_ROWS} rows. I match and store it for testing models; nothing is frozen and it stays off the scoreboard.\n` +
+      `- Slate: any size, up to ${SLATE_MAX_ROWS} rows. I match and store it for testing models; nothing is frozen and no picks are made.\n` +
       `Reply /ticket or /slate within ${PENDING_UPLOAD_MINUTES} minutes. Only your latest upload is kept, and only its Telegram file id. ` +
       "Nothing has been read or counted against today's limits yet. Next time put the word ticket or slate in the caption and I will not ask.",
   );
@@ -670,8 +561,7 @@ const answerKind = (kind: ReadKind): Route => async (c) => {
     await c.audit("PENDING", "REFUSED", "nothing pending");
     return c.reply(
       "No upload is waiting (or the one I asked about expired after " + PENDING_UPLOAD_MINUTES + " minutes). " +
-        `Send the photo, image file or PDF first, then answer /ticket or /slate, or put the word ${kind === "SLATE" ? "slate" : "ticket"} in its caption. ` +
-        "Today's tickets are under /today.",
+        `Send the photo, image file or PDF first, then answer /ticket or /slate, or put the word ${kind === "SLATE" ? "slate" : "ticket"} in its caption. `,
     );
   }
   await readAndStore(c, { fileId: pending.fileId, mime: null, type: pending.fileType, size: pending.fileSize }, kind, pending.id);
@@ -890,7 +780,7 @@ async function readAndStore(c: Ctx, file: FileRef, kind: ReadKind, pendingUpload
     for (const m of missing) lines.push(`- ${describeRow(m.row)} (${reasonText(m.reason)})`);
   }
   if (kind === "SLATE") {
-    lines.push("Stored as a slate for testing models. Nothing is frozen, no picks are made, and it stays off the scoreboard.");
+    lines.push("Stored as a slate for testing models. Nothing is frozen and no picks are made.");
     return c.reply(lines.join("\n"));
   }
   if (hits === 0) {
@@ -934,9 +824,7 @@ export const ROUTES: Record<string, Route> = {
   combine,
   ticket: answerKind("TICKET"),
   slate: answerKind("SLATE"),
-  today,
-  scoreboard,
-  eli5,
+  record,
   help,
 };
 

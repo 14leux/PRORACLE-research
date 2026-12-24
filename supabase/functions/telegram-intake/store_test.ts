@@ -175,21 +175,11 @@ Deno.test("every active rule is read from the plural view, oldest first, and the
   assert.ok(seen.every((s) => s.method === "GET"));
 });
 
-Deno.test("the scoreboard is read from the per-rule view and ticket picks carry their arm version", async () => {
-  const { fn, seen } = recorder(json([]), json([{ id: "t1", ticket_kind: "SIMULATED", fixture_count: 1 }]), json([{ ticket_id: "t1", fixture_id: "f1", arm: "B", arm_version: "rule-v3", pick: "DRAW", adjustment: "FORCED_DRAW", forced: false }]), json([{ id: "f1", home_team: "A", away_team: "B" }]));
-  const store = new PostgrestStore("https://p.example", KEY, fn);
-  await store.scoreboard();
-  assert.equal(new URL(seen[0].url).pathname, "/rest/v1/intake_scoreboard");
-  const [t] = await store.ticketsForDate("2026-11-26");
-  assert.equal(t.picks[0].armVersion, "rule-v3");
-  assert.ok(new URL(seen[2].url).searchParams.get("select")!.includes("arm_version"));
-});
-
 Deno.test("a failed request is a StoreError without the response body, URL or key", async () => {
   const { fn } = recorder(new Response("secret detail from the server", { status: 500 }), new Error("network down " + KEY));
   const store = new PostgrestStore("https://p.example", KEY, fn);
   for (let i = 0; i < 2; i++) {
-    await assert.rejects(store.scoreboard(), (e) => {
+    await assert.rejects(store.jackpotCards(), (e) => {
       assert.ok(e instanceof StoreError);
       assert.ok(!String(e.message).includes("secret detail") && !String(e.message).includes(KEY));
       return true;

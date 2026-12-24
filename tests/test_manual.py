@@ -2,7 +2,7 @@
 
 The bot's Telegram menu comes from one list in the Edge Function (`commands.ts`). The manual's cheat sheet
 has to show every command in that menu, so the manual cannot drift behind a new command. The old meaning of
-`/ticket` (showing today's tickets) is now `/today`, and no document may still say otherwise.
+`/ticket` once showed today's tickets; it no longer does, and no document may still say otherwise.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ def cheat_sheet() -> str:
 class ManualTests(unittest.TestCase):
     def test_the_menu_has_the_commands_this_check_expects(self) -> None:
         names = menu_commands()
-        for expected in ("ticket", "slate", "rule", "retire", "rules", "today", "scoreboard", "eli5", "help"):
+        for expected in ("ticket", "slate", "rule", "retire", "rules", "record", "help"):
             self.assertIn(expected, names)
         self.assertNotIn("yes", names)  # YES and NO are plain words, not slash commands
 
@@ -53,7 +53,7 @@ class ManualTests(unittest.TestCase):
         shown = set(re.findall(r"<code>(/[a-z0-9_]+)", cheat_sheet()))
         self.assertEqual(shown - known, set())
 
-    def test_the_manual_covers_tickets_slates_the_question_the_refusal_the_review_and_eli5(self) -> None:
+    def test_the_manual_covers_tickets_slates_the_question_the_refusal_and_the_review(self) -> None:
         for text in (
             "Ticket or slate?",
             "Is this a ticket or a slate?",
@@ -62,14 +62,7 @@ class ManualTests(unittest.TestCase):
             "I did not cut it",
             "one report per ticket",
             "36 hours after the last kickoff",
-            "/eli5",
-            "too early to tell",
-            "at least 20 settled picks",
             "never touches the report card",
-            "last 7 days",
-            "This week differs from the month",
-            "Tickets that stood out",
-            "not enough tickets yet",
         ):
             self.assertIn(text, MANUAL, text)
 
@@ -81,8 +74,6 @@ class ManualTests(unittest.TestCase):
                 # `/ticket` described as showing today's tickets, in either order (a list of commands is fine)
                 if re.search(r"/ticket\b[^,/\n]{0,40}\btoday|\btoday[^,/\n]{0,40}/ticket\b", line, re.I):
                     self.fail(f"{path.name}:{number} ties /ticket to today: {line[:120]}")
-        # and the sample help in the manual no longer lists /ticket as the way to see today's tickets
-        self.assertIn("/today", cheat_sheet())
 
     def test_the_manuals_limits_match_the_code(self) -> None:
         for text in ("export const MAX_FIXTURES = 100;", "export const SLATE_MAX_ROWS = 100;", "export const PENDING_UPLOAD_MINUTES = 60;"):

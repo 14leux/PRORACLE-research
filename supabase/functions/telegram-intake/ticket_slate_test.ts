@@ -140,7 +140,6 @@ Deno.test("a bare /ticket or /slate with nothing pending says to send the file f
     await post(kit, textMessage(command));
     const last = kit.tg.sent.at(-1)!.text;
     assert.match(last, /Send the photo, image file or PDF first/);
-    assert.match(last, /\/today/);
   }
   assert.equal(kit.visionCalls.length, 0);
   assert.equal(kit.store.calls.size, 0);
@@ -165,20 +164,11 @@ Deno.test("the pending upload's file type tells the reader what it is: PDF bytes
   assert.equal(doc.messages[0].content[0].source!.media_type, "application/pdf");
 });
 
-// --- (2) /today replaces the old /ticket view, (6) help and menu for every command -----------------
-
-Deno.test("/today shows today's tickets and /ticket is now the answer, not the view", async () => {
-  const kit = makeKit();
-  await post(kit, textMessage("/today"));
-  assert.match(kit.tg.sent.at(-1)!.text, /No tickets for 2026-11-26/);
-  assert.equal(kit.store.audits.at(-1)!.detail, "today");
-  await post(kit, textMessage("/ticket"));
-  assert.doesNotMatch(kit.tg.sent.at(-1)!.text, /No tickets for/);
-});
+// --- (6) help and menu for every command -----------------
 
 Deno.test("every slash command has help text and a menu entry, and the new ones are listed", () => {
   const slash = COMMANDS.filter((c) => c.usage.startsWith("/"));
-  for (const name of ["ticket", "slate", "today", "rule", "retire", "rules", "scoreboard", "help"]) {
+  for (const name of ["ticket", "slate", "record", "rule", "retire", "rules", "help"]) {
     const c = slash.find((x) => x.name === name);
     assert.ok(c, name);
     assert.ok(c!.summary.length >= 10, `${name} has help text`);
@@ -186,7 +176,7 @@ Deno.test("every slash command has help text and a menu entry, and the new ones 
     assert.ok(MENU.some((m) => m.command === name), `${name} is in the Telegram menu`);
   }
   const help = helpText(10);
-  for (const word of ["/today", "/slate", "/ticket", "caption", "tokens", "60 minutes", "refused, never cut", "several messages"]) {
+  for (const word of ["/record", "/slate", "/ticket", "caption", "tokens", "60 minutes", "refused, never cut", "several messages"]) {
     assert.ok(help.includes(word), word);
   }
   assert.match(helpText(7, 123_456), /123,456 reading tokens per UTC day/);

@@ -15,7 +15,7 @@ COMMANDS_TS = (FUNCTION / "commands.ts").read_text(encoding="utf-8")
 class IntakeDocsTests(unittest.TestCase):
     def test_every_command_and_limit_in_the_function_is_in_the_doc(self) -> None:
         usages = re.findall(r'usage: "([^"]+)"', COMMANDS_TS)
-        self.assertEqual(len(usages), 14)  # includes market and combine
+        self.assertEqual(len(usages), 12)  # includes market and combine
         for usage in usages:
             self.assertIn(f"`{usage}`", DOC, usage)
 
@@ -43,7 +43,8 @@ class IntakeDocsTests(unittest.TestCase):
         slate = (migrations / "20261129000000_proracle_ticket_slate.sql").read_text(encoding="utf-8")
         store = (FUNCTION / "store.ts").read_text(encoding="utf-8")
         adapter = (ROOT / "proracle" / "supabase_adapter.py").read_text(encoding="utf-8")
-        for view in ("intake_active_rules", "intake_pending_retirement", "intake_scoreboard"):
+        self.assertIn("create or replace view proracle.intake_scoreboard", multi)  # kept for reading by hand
+        for view in ("intake_active_rules", "intake_pending_retirement"):
             self.assertIn(f"create or replace view proracle.{view}", multi, view)
             self.assertTrue(f'"{view}"' in store or f'"{view}"' in adapter, f"nothing reads {view}")
         self.assertIn('"intake_active_rules"', adapter)  # the Python workflow reads every active rule
@@ -82,53 +83,13 @@ class IntakeDocsTests(unittest.TestCase):
         self.assertIn("export const DEFAULT_TOKEN_BUDGET = 2_000_000;", COMMANDS_TS)
         self.assertIn("rows_kept between 0 and 100", migration)
         self.assertIn("interval '60 minutes'", migration)
-        for text in ("up to 100 rows", "kept 60 minutes", "refused, never cut", "2,000,000", "SHA-256", "Telegram file id", "/slate", "/today"):
+        for text in ("up to 100 rows", "kept 60 minutes", "refused, never cut", "2,000,000", "SHA-256", "Telegram file id", "/slate", "/record"):
             self.assertIn(text, DOC, text)
         policy = (ROOT / "docs" / "DATA_POLICY.md").read_text(encoding="utf-8")
         for text in ("Telegram file id", "SHA-256", "never stores or publishes the file"):
             self.assertIn(text, policy, text)
         index = (FUNCTION / "index.ts").read_text(encoding="utf-8")
         self.assertIn('intEnv("INTAKE_DAILY_TOKEN_BUDGET", DEFAULT_TOKEN_BUDGET', index)
-
-    def test_everything_eli5_reads_exists_in_the_migrations_and_is_documented(self) -> None:
-        migrations = ROOT / "supabase" / "migrations"
-        ticket_slate = (migrations / "20261129000000_proracle_ticket_slate.sql").read_text(encoding="utf-8")
-        slate_score = (migrations / "20261130000000_proracle_slate_score.sql").read_text(encoding="utf-8")
-        store = (FUNCTION / "store.ts").read_text(encoding="utf-8")
-        windows = (migrations / "20261202000000_proracle_window_ticket_views.sql").read_text(encoding="utf-8")
-        # the function reads four views; each must be created by a migration, run as the caller, and be read by the store
-        for view, text in (
-            ("intake_scoreboard", (migrations / "20261128000000_proracle_multi_rule.sql").read_text(encoding="utf-8")),
-            ("intake_window_summary", windows),
-            ("intake_ticket_hits", windows),
-            ("intake_slate_score", slate_score),
-        ):
-            self.assertIn(f'"{view}"', store, f"the store no longer reads {view}")
-            self.assertIn(f"create or replace view proracle.{view} with (security_invoker = true)", text, view)
-        self.assertNotIn('"intake_recent_window"', store)  # the older window view stays in the database but is no longer read
-        self.assertIn("grant select on table proracle.intake_window_summary, proracle.intake_ticket_hits to service_role;", windows)
-        self.assertNotIn("proracle_runtime", windows.split("revoke all privileges")[1].split("grant select")[1])
-        self.assertIn("grant select on table proracle.intake_slate_score to service_role;", slate_score)
-        self.assertNotIn("proracle_runtime", slate_score.split("revoke all privileges")[1].split("grant select")[1])
-        self.assertIn("'ELI5'", ticket_slate)  # the audit action /eli5 writes
-        self.assertIn("| `/eli5` |", DOC)  # its row in the command table, not only a mention elsewhere
-        for text in ("/eli5", "20 settled picks", "too early to tell", "28 days", "no model call", "20261130000000_proracle_slate_score.sql"):
-            self.assertIn(text, DOC, text)
-        eli5 = (FUNCTION / "eli5.ts").read_text(encoding="utf-8")
-        self.assertIn("MIN_SETTLED_FOR_VERDICT = 20;", eli5)
-        # the spike thresholds in the code are the ones the docs and the manual state
-        for constant in (
-            "SPIKE_MIN_TICKET_PICKS = 8;", "SPIKE_MIN_BASELINE_TICKETS = 3;", "SPIKE_MIN_BASELINE_PICKS = 40;",
-            "SPIKE_STANDARD_ERRORS = 2;", "SPIKE_MAX_SHOWN = 5;", "SPIKE_DAYS = 28;",
-        ):
-            self.assertIn(constant, eli5, constant)
-        for text in ("last 7 days", "unusually high", "at least 8 settled picks", "at least 3 other tickets", "at least 40 settled picks", "more than 2 standard errors", "At most 5", "`20261202000000_proracle_window_ticket_views.sql`) to your project", "1 ticket in 20"):
-            self.assertIn(text, DOC, text)
-        tickets_doc = (ROOT / "docs" / "TICKETS.md").read_text(encoding="utf-8")
-        for text in ("intake_window_summary", "intake_ticket_hits", "2 standard errors"):
-            self.assertIn(text, tickets_doc, text)
-        self.assertNotIn("fetch(", eli5)  # built from templates and counts: no network, no model call
-        self.assertNotRegex(eli5, r"anthropic|vision", )
 
     def test_a_complete_ticket_means_the_same_in_the_views_the_review_and_the_docs(self) -> None:
         migrations = ROOT / "supabase" / "migrations"
