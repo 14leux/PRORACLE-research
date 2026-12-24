@@ -1,38 +1,19 @@
-# Jackpot card odds
+# Jackpot card messages
 
-`proracle/jackpot_odds.py` works out how likely each result is on a 17-match jackpot card, from the prices printed on the card. It is arithmetic only: it predicts nothing and adds no edge.
+Arithmetic on the prices printed on a 17-match card. It predicts nothing and adds no edge; most weeks the stake is lost.
 
-## What it does
+## Rules used
 
-1. Turns each match's three prices into home, draw and away chances, with the bookmaker's margin removed.
-2. Places up to 7 doubles where a second pick adds the most (the match with the biggest second-best chance relative to the best).
-3. Returns the chance of exactly `k` matches right, and at least `k`, on the best line, plus the number of lines and the cost.
+SportPesa Mega Jackpot Pro, terms and conditions clause 5.3.4, read 2026-12-24: the 17, 16, 15, 14 and 13 match jackpots are each won only with every selected match right; at most 10 doubles and 5 triples (10 together); 99 per row. Lower scores earn bonuses of unpublished amounts. The terms list doubles for 14 to 17 match entries and do not mention 13; the app accepted doubles and triples on a 13 match ticket on 2026-12-24.
 
-```python
-from proracle.jackpot_odds import plan, one_in
+## Messages
 
-p = plan(card, doubles=7)         # card: 17 rows of [home, draw, away] prices
-p.lines, p.cost                   # 128, 12672 (at 99 per line)
-one_in(p.exactly(17))             # all 17 right
-one_in(p.at_least(13))            # 13 or more right
-```
+| When | Message | Code |
+|---|---|---|
+| After a new 17-row priced upload | Jackpot check: each match's pick, and for 13, 16 and 17 the matches to leave out or double at 1, 8 and 128 rows | `jackpot_check.py`, `jackpot_tickets.py` |
+| 3 hours after the last game (36 hours if results are missing) | Card result out of 13, 16 and 17 | `jackpot_run.py` |
+| Monday 07:00 EAT, if a card finished last week | Weekly summary | `jackpot_run.py` |
 
-## Rules it assumes
+A match the provider does not cover shows as unknown; it is never guessed, and that card does not count towards the card total. Only cards received before their first kickoff are scored. The result message needs migration `20261224120000_proracle_jackpot_messages.sql`; until it is applied the older reviews are still sent.
 
-SportPesa Mega Jackpot Pro as read from the site on 2026-12-21: 17 matches, at most 7 doubles, no triples, 99 per line. Prize amounts for 12 to 16 right are not published there, so `expected_return` takes a payout table from the caller. Prizes shared between winners are not modelled.
-
-## Limits
-
-The chances are only as good as the prices. Slates full of clear favourites are many times better than balanced ones, but most weeks the stake is still lost. Nothing here changes that.
-
-## The card check message
-
-`proracle/jackpot_report.py` turns a card into one Telegram message: it lists every price it was given (so a misread can be caught first), says whether the slate is stronger, weaker or about typical against the six real cards checked so far, and shows cost and chances for 1, 8, 32 and 128 lines (or only what a stated budget pays for). It never tells anyone to play, leaves out prize amounts it does not know, and says most weeks the stake is lost.
-
-## Wiring and the track record
-
-When the ticket step stores a **new** ticket (`python -m proracle.ticket_mode`), it also sends the card check if the read has exactly 17 rows and all three prices on every row. Nothing else is needed: no caption word, no migration, no function redeploy, no workflow change. A re-run of the same upload sends nothing, a read with any other row count gets no check, and a failure in the check never stops the freeze.
-
-Under the check, a **track record** from earlier cards of the same shape (17 priced rows, every match matched and with a final result; a card sent twice counts once; the current card is left out) compares what the prices expected with what happened: matches right per card on the favourites-only line and on the 7-double line, and how many cards reached 13 or more right against how many the prices expected. Under 10 settled cards it says too early to tell. The history is recomputed from the stored prices and results each time, so no new table is needed.
-
-Any 17-row priced upload is treated as a jackpot card, so a 17-match ticket that is not the jackpot gets the check too. It is read-only text and harmless, but the label is a guess from the shape.
+For these cards the older pick list, per-ticket review and study messages are not sent; the studies keep settling in the database. Other tickets are unchanged. The daily summary is no longer sent.

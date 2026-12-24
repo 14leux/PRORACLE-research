@@ -92,8 +92,9 @@ def run_experiment_review(
 
 
 def _one(store, slate, now, send, dry_run, show, max_messages, send_attempts, sleep, summary) -> None:
+    from proracle.jackpot_run import quiet_ticket_ids
     from proracle.review import market_ticket_ids
-    market_enrolled = str(slate.get("ticket_id")) in market_ticket_ids(store)
+    market_enrolled = str(slate.get("ticket_id")) in (market_ticket_ids(store) | quiet_ticket_ids(store))
     slate_id = str(slate["id"])
     summary["experiment_slates"] += 1
     if slate["latest_status"] == "EXCLUDED":

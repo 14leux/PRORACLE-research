@@ -503,7 +503,9 @@ def run_review(
         raise ReviewError("a real run needs a way to send")
     reviewed = store.reviewed_ticket_ids()
     replaced = _slate_ticket_ids(store, summary)
-    market_ids = market_ticket_ids(store)
+    from proracle.jackpot_run import quiet_ticket_ids
+
+    market_ids = market_ticket_ids(store) | quiet_ticket_ids(store)
     records: list[TicketRecord] | None = None  # read once, only when a review is actually built
     pooled_rows: dict[str, list[luck.Row]] | None = None
     records_failed = False
@@ -684,12 +686,30 @@ def _main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) -
         print(f"PRORACLE review stopped: {error.stop_label}", file=sys.stderr)
         return error.exit_code
     mode = "dry-run" if args.dry_run else "real"
+    jackpot_code = _jackpot_step(store, send, args, mode)
     if summary is not None:
         print(f"PRORACLE review complete ({mode}): " + " ".join(f"{k}={v}" for k, v in summary.items()))
     existing_code = _experiment_step(store, send, args, mode)
     market_code = _market_step(store, send, args, mode)
     partial_code = _partial_step(store, send, args, mode)
-    return legacy_code or existing_code or market_code or partial_code
+    return legacy_code or jackpot_code or existing_code or market_code or partial_code
+
+
+def _jackpot_step(store: Any, send: Callable[[str], None], args: argparse.Namespace, mode: str) -> int:
+    """One result message per jackpot card after its last game. A failure here never blocks the other reviews."""
+    from proracle.jackpot_run import run_results
+
+    if not callable(getattr(type(store), "jackpot_messages", None)):
+        return 0
+    try:
+        summary = run_results(store, now=datetime.now(timezone.utc), send=None if args.dry_run else send,
+                              dry_run=args.dry_run, show=print if args.show_text else None)
+    except Exception as error:  # noqa: BLE001 - deliberate: no value may reach a public log
+        label = getattr(error, "stop_label", None) or type(error).__name__
+        print(f"PRORACLE jackpot result stopped: {label}", file=sys.stderr)
+        return 4
+    print(f"PRORACLE jackpot result complete ({mode}): " + " ".join(f"{k}={v}" for k, v in summary.items()))
+    return 4 if summary.get("jackpot_errors") else 0
 
 
 def _partial_step(store: Any, send: Callable[[str], None], args: argparse.Namespace, mode: str) -> int:
@@ -750,7 +770,7 @@ def _experiment_step(store: Any, send: Callable[[str], None], args: argparse.Nam
 def _weekly_step(store: Any, send: Callable[[str], None], args: argparse.Namespace, mode: str) -> int:
     """The Monday weekly message, after the per-slate step. A failure here never undoes what was sent above, and prints
     the failure's fixed label only (the logs are public). Returns 4 on a failure, 0 otherwise."""
-    from proracle.market_weekly import run_market_weekly as run_weekly_review
+    from proracle.jackpot_run import run_weekly as run_weekly_review
 
     try:
         summary = run_weekly_review(

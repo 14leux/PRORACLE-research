@@ -306,18 +306,25 @@ def _freeze_partial(store: Any, intake_id: str, summary: dict[str, int], now: da
             reply("Partial-card processing could not finish. Please retry or check the system status.")
 
 
-def _send_jackpot_check(store: Any, intake_id: str, reply: Callable[[str], None] | None) -> None:
-    """Send the jackpot card check for a freshly stored 17-row priced card. Never lets a failure stop the freeze."""
+def _send_jackpot_check(store: Any, intake_id: str, reply: Callable[[str], None] | None) -> bool:
+    """Send the jackpot card check for a freshly stored 17-row priced card. Never lets a failure stop the freeze.
+
+    True when it went out: the caller then leaves out the older pick lists for the same card."""
     if reply is None:
-        return
+        return False
     try:
         from proracle.jackpot_check import check_message
 
         text = check_message(store, intake_id)
         if text:
-            reply(text)
+            from proracle.review import split_for_telegram
+
+            for part in split_for_telegram(text):
+                reply(part)
+            return True
     except Exception as error:
         print(f"PRORACLE jackpot check failed: {type(error).__name__}", file=sys.stderr)
+    return False
 
 
 def run_ticket_mode(
@@ -412,15 +419,16 @@ def _run_ticket_mode_inner(
     _freeze_partial(store, intake_id, summary, datetime.now(timezone.utc), market_reply.append)
     if summary.get("market_created") or summary.get("market_exists") or summary.get("partial_created") or summary.get("partial_exists"):
         _freeze_experiment(store, intake_id, summary)
-        if reply and market_reply:
+        checked = _send_jackpot_check(store, intake_id, reply)
+        # A jackpot card gets the check alone; a failure notice from a study still goes out.
+        if reply and market_reply and (not checked or summary.get("market_errors") or summary.get("partial_errors")):
             reply(market_reply[0])
     else:
         try:
-            if reply:
+            if not _send_jackpot_check(store, intake_id, reply) and reply:
                 reply("\n\n".join([format_reply(result), *market_reply]))
         finally:
             _freeze_experiment(store, intake_id, summary)
-    _send_jackpot_check(store, intake_id, reply)
     return summary
 
 
