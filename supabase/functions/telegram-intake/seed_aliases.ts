@@ -8,7 +8,7 @@
 // Names are written here as they appear on pages; matching.ts normalises both sides, so case, accents and
 // punctuation do not matter. Keep this file free of imports: matching.ts imports it.
 
-export const SEED_VERSION = "seed-v1";
+export const SEED_VERSION = "seed-v2";
 
 export const SEED_ALIAS_PAIRS: readonly (readonly [string, string])[] = [
   // official or longer names
@@ -34,6 +34,12 @@ export const SEED_ALIAS_PAIRS: readonly (readonly [string, string])[] = [
   ["Sparta Prague", "AC Sparta Praha"],
   ["Red Star Belgrade", "FK Crvena zvezda"],
   ["FC Copenhagen", "FC København"],
+  ["Bayern Munich", "FC Bayern München"],
+  ["1. FC Nuremberg", "1. FC Nürnberg"],
+  ["Sheffield Utd", "Sheffield United"],
+  // a sponsor or old name printed by the betting site
+  ["Kopparbergs GO", "BK Häcken FF"],
+  ["Anagold 24Erzincanspor", "Erzincan Spor Kulübü"],
   // a renamed club: the betting site still prints the old name
   ["Saburtalo Tbilisi", "FC Iberia 1999"],
   // names with nothing in common with the stored name (a stadium district, a transliteration): proved by real tickets

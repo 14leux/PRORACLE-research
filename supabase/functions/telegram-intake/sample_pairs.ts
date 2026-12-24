@@ -114,4 +114,9 @@ export const SAMPLE_PAIRS: readonly SamplePair[] = [
   // 2026-12-19 audit of the matching memory: names with nothing in common with the stored name, proved right by real tickets
   { id: 168, printedHome: "VYSNE OPATSKE", printedAway: "SPORT PODBREZOVA", storedHome: "FC Košice", storedAway: "FK Železiarne Podbrezová", source: "listing" },
   { id: 169, printedHome: "Al Hilal Riyadh", printedAway: "Al Draih", storedHome: "Al-Hilal", storedAway: "Diriyah", source: "listing" },
+  // 2026-12-24 review of unmatched ticket rows: same fixture at the same kickoff time
+  { id: 173, printedHome: "WEST BROMWICH", printedAway: "SHEFFIELD UTD", storedHome: "West Bromwich Albion", storedAway: "Sheffield United", source: "listing" },
+  { id: 170, printedHome: "BAYERN MUNICH W", printedAway: "1. FC NUREMBERG W", storedHome: "FC Bayern München", storedAway: "1. FC Nürnberg", source: "listing" },
+  { id: 171, printedHome: "Lyon W", printedAway: "Kopparbergs GO W", storedHome: "OL Lyonnes", storedAway: "BK Häcken FF", source: "listing" },
+  { id: 172, printedHome: "FENERBAHCE", printedAway: "ANAGOLD 24ERZINCANSPOR", storedHome: "Fenerbahçe", storedAway: "Erzincan Spor Kulübü", source: "listing" },
 ];
