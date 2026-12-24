@@ -28,11 +28,6 @@ on:
         required: true
         type: string
         default: "3"
-      send_summary:
-        description: "Also send the daily aggregate Telegram summary after the run"
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -96,18 +91,6 @@ jobs:
           if [ "$code" -eq 5 ]; then echo "failure_kind=data check" >> "$GITHUB_OUTPUT"; fi
           if [ "$code" -ne 0 ]; then exit "$code"; fi
           echo "PRORACLE run took $(( $(date +%s) - start )) seconds (mode: $MODE)"
-
-      - name: Daily aggregate summary (morning schedule, or manual send_summary)
-        # The schedule value identifies the morning slot even when GitHub starts it late.
-        # The evening slot never sends a second daily summary.
-        if: success() && ((github.event_name == 'schedule' && github.event.schedule == '37 5 * * *') || (github.event_name == 'workflow_dispatch' && github.event.inputs.send_summary == 'true'))
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.PRORACLE_RUNTIME_JWT }}
-          SUPABASE_API_KEY: ${{ secrets.SUPABASE_API_KEY }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python -m proracle.daily_summary --send
 
       - name: Notify failure
         if: failure()

@@ -1,0 +1,32 @@
+-- Rolls back 20261224120000_proracle_jackpot_messages.sql: drops the card result send log.
+-- Nothing else changes. Refuses when the table holds rows unless run with  -v allow_data_loss=1.
+-- Run:  psql -v ON_ERROR_STOP=1 [-v allow_data_loss=1] -f supabase/tests/rollback_jackpot_messages.sql
+
+\if :{?allow_data_loss}
+select set_config('proracle.allow_data_loss', 'on', false);
+\endif
+
+begin;
+
+do $guard$
+declare
+    n bigint;
+begin
+    if coalesce(current_setting('proracle.allow_data_loss', true), '') = 'on' then
+        return;
+    end if;
+    if to_regclass('proracle.jackpot_messages') is not null then
+        select count(*) into n from proracle.jackpot_messages;
+        if n > 0 then
+            raise exception 'rollback refused, proracle.jackpot_messages holds % row(s) (add -v allow_data_loss=1 to accept that)', n;
+        end if;
+    end if;
+end
+$guard$;
+
+drop table if exists proracle.jackpot_messages;
+
+notify pgrst, 'reload schema';
+commit;
+
+select 'rollback_jackpot_messages: done' as result;

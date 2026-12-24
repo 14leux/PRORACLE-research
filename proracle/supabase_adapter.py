@@ -66,7 +66,7 @@ _TABLES = frozenset(
         "experiment_slate_messages",
         # The weekly message's insert-only send log (migration 20261213000000).
         "experiment_weekly_log",
-        "market_configs", "market_portfolios", "market_settlements", "market_messages",
+        "market_configs", "market_portfolios", "market_settlements", "market_messages", "jackpot_messages",
         "intake_rejected_rows", "partial_market_portfolios", "partial_market_settlements", "partial_market_messages",
         # Operator exclusions of partial portfolios (migration 20261219170000): read-only for the runtime role.
         "partial_market_exclusions",
@@ -1163,36 +1163,28 @@ class SupabaseRESTStore:
             )
         )
 
-    def jackpot_history(self, exclude_intake_id: str, limit: int = 60) -> list:
-        """Earlier fully priced 17-row cards whose every match now has a final result, newest first.
-
-        A card sent again is counted once (same set of matched fixtures), and the card being checked is left out.
-        """
-        from proracle.jackpot_check import settled_card  # local import: the check module is optional here
-
+    def jackpot_reads(self, limit: int = 120) -> list[Mapping[str, Any]]:
+        """Recent 17-row ticket reads, newest first: the candidates for jackpot cards."""
         value, _ = self._request(
             "GET",
             "intake_tickets",
-            query=(("select", "id"), ("kind", "eq.TICKET"), ("rows_kept", "eq.17"),
+            query=(("select", "id,received_at"), ("kind", "eq.TICKET"), ("rows_kept", "eq.17"),
                    ("order", "received_at.desc"), ("limit", str(limit))),
         )
-        tickets = [str(r["id"]) for r in self._rows(value)]
-        current = {r.get("matched_fixture_id") for r in self.intake_rows(exclude_intake_id)}
-        seen: set[frozenset] = {frozenset(current)} if None not in current else set()
-        cards = []
-        for ticket_id in tickets:
-            if ticket_id == exclude_intake_id:
-                continue
-            records = self.intake_rows(ticket_id)
-            ids = [r.get("matched_fixture_id") for r in records]
-            if None in ids or frozenset(ids) in seen:
-                continue
-            outcomes = self.current_outcomes([str(i) for i in ids])
-            card = settled_card(records, outcomes)
-            if card is not None:
-                seen.add(frozenset(ids))
-                cards.append(card)
-        return cards
+        return list(self._rows(value))
+
+    def ticket_ids_for_intakes(self, intake_ids: Sequence[str]) -> list[str]:
+        value, _ = self._request(
+            "GET", "tickets", query=(("select", "id"), ("intake_id", f"in.({','.join(intake_ids)})"))
+        )
+        return [str(row["id"]) for row in self._rows(value)]
+
+    def jackpot_messages(self) -> list[Mapping[str, Any]] | None:
+        """The send log of the card result messages; None until its migration is applied."""
+        return self._market_rows("jackpot_messages", "intake_id.asc,state.asc")
+
+    def record_jackpot_message(self, intake_id: str, state: str) -> bool:
+        return self._append_market_row("jackpot_messages", {"intake_id": intake_id, "state": state})
 
     def screenshot_ticket_exists(self, intake_id: str) -> bool:
         value, _ = self._request(

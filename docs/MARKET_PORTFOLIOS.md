@@ -72,7 +72,7 @@ card carries no scores, because nothing has been played yet.
 
 ## Weekly message
 
-One short message each Monday (07:00 East Africa Time) for the week before, built by `proracle/market_weekly.py`. It replaces
+One short message each Monday (07:00 East Africa Time) for the week before, built by `proracle/market_weekly.py`. It is no longer sent: the jackpot weekly summary (docs/JACKPOT_ODDS.md) replaced it. It replaces
 the weekly message of the Draws/Underdogs experiment, uses the same send log and the same claim-then-send rule (a send that
 could not be confirmed is never repeated; one alert is raised), and is not sent for a week in which no ticket became certain.
 

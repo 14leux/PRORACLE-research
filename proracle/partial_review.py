@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from proracle import ticket_messages as msg
+from proracle.jackpot_run import quiet_ticket_ids
 from proracle.partial_portfolio import score_portfolio
 
 _OUTCOME_CODES = {'HOME_WIN': 'H', 'DRAW': 'D', 'AWAY_WIN': 'A', 'H': 'H', 'D': 'D', 'A': 'A'}
@@ -102,9 +103,11 @@ def run_partial_review(store: Any, *, now: datetime, send: Callable[[str], None]
                if row['state'] in ('SENDING', 'SENT', 'ALERTED')}
     now = _date(now)
 
+    quiet = quiet_ticket_ids(store)
+
     def deliver(ticket, revision, text):
         """Show (dry run) or send one message once per ticket and revision; a send that fails is never repeated."""
-        if (ticket, revision) in claimed:
+        if ticket in quiet or (ticket, revision) in claimed:
             return
         if dry_run:
             if show is not None:
