@@ -8,6 +8,8 @@ import type { RuleV1 } from "./rules.ts";
 import type { MatchedHistoryRow, MatchedRow, StoredFixture } from "./matching.ts";
 import type { FetchLike, ParsedRow, RejectedRow } from "./vision.ts";
 
+import type { RecordData } from "./jackpot_record.ts";
+
 export type UpdateKind = "IMAGE" | "PDF" | "COMMAND" | "TEXT" | "REJECTED";
 export type AuditAction =
   | "TICKET"
@@ -101,80 +103,6 @@ export interface IntakeInsert {
   rowsMatched: number;
 }
 
-export interface TicketPick {
-  home: string;
-  away: string;
-  arm: string;
-  /** "rule-v<N>" for arm B, otherwise the model or arm name. */
-  armVersion: string;
-  pick: string;
-  adjustment: string | null;
-  forced: boolean;
-}
-
-export interface TicketSummary {
-  kind: string;
-  fixtureCount: number;
-  picks: TicketPick[];
-}
-
-/** One arm (arm B once per rule version) on settled picks of complete tickets, from intake_scoreboard. */
-export interface ScoreRow {
-  ticket_kind: string;
-  arm: string;
-  arm_version: string;
-  tickets: number;
-  picks_settled: number;
-  picks_right: number;
-  /** What arm A and arm C picked on exactly the same fixtures. */
-  a_right_same_fixtures: number;
-  c_right_same_fixtures: number;
-  /** Picks where the arm differs from arm A by design (a forced draw or a reversal). */
-  adjusted_settled: number;
-  adjusted_right: number;
-  a_right_on_adjusted: number;
-}
-
-/**
- * One arm's settled picks in one window of intake_window_summary: LAST7 is the last 7 days, LAST28 the last 28
- * (it contains LAST7), PRIOR28 the 28 before those. Counts only, on complete tickets, with what arm A picked
- * on exactly the same fixtures.
- */
-export interface WindowRow {
-  ticket_kind: string;
-  arm: string;
-  arm_version: string;
-  window_name: "LAST7" | "LAST28" | "PRIOR28";
-  picks_settled: number;
-  picks_right: number;
-  a_right_same_fixtures: number;
-}
-
-/** One complete ticket's arm in intake_ticket_hits: settled and right picks, and the latest settled kickoff. */
-export interface TicketHitRow {
-  ticket_id: string;
-  ticket_kind: string;
-  ticket_date: string;
-  arm: string;
-  arm_version: string;
-  fixture_count: number;
-  picks_settled: number;
-  picks_right: number;
-  last_kickoff_at: string;
-}
-
-/** The one row of intake_slate_score: counts of settled slate fixtures, each counted once. */
-export interface SlateScoreRow {
-  slate_reads: number;
-  fixtures: number;
-  settled: number;
-  model_hits: number;
-  /** Settled fixtures where all three prices were printed, and how often the model and the market favourite were right on them. */
-  compared: number;
-  compared_model_hits: number;
-  compared_market_hits: number;
-}
-
 export interface IntakeStore {
   /** False when this Telegram update id was already handled (a retried delivery). */
   claimUpdate(updateId: number, kind: UpdateKind): Promise<boolean>;
@@ -191,6 +119,8 @@ export interface IntakeStore {
   latestPending(): Promise<PendingUpload | null>;
   /** Recent 17-row ticket reads, the candidates for a results screenshot. */
   jackpotCards(): Promise<JackpotCard[]>;
+  /** Everything /record counts: the 17-row reads, their stored results and the results found elsewhere. */
+  jackpotRecord(): Promise<RecordData>;
   /** Stores screenshot results, keeping what is already there; the number added, or null before the migration. */
   saveFoundResults(rows: readonly FoundResult[]): Promise<number | null>;
   /** The latest earlier read made from a file with this SHA-256, or null. */
@@ -214,14 +144,6 @@ export interface IntakeStore {
   requestRetirement(rule: RuleRecord, updateId: number): Promise<void>;
   confirmRetirement(rule: RuleRecord, updateId: number): Promise<void>;
   declineRetirement(rule: RuleRecord, updateId: number): Promise<void>;
-  ticketsForDate(date: string): Promise<TicketSummary[]>;
-  scoreboard(): Promise<ScoreRow[]>;
-  /** The last 7 days, the last 28 and the 28 before, per arm and ticket kind (the view intake_window_summary). */
-  windowSummary(): Promise<WindowRow[]>;
-  /** Settled and right picks per complete ticket and arm (the view intake_ticket_hits), for ticket spikes. */
-  ticketHits(): Promise<TicketHitRow[]>;
-  /** Settled slate counts (the view intake_slate_score); null while there is no row to read. */
-  slateScore(): Promise<SlateScoreRow | null>;
   /** The newest luck snapshot (table luck_snapshots), or null when there is none or it is not shaped as expected. */
   luckSnapshot(): Promise<LuckSnapshot | null>;
 }
@@ -334,6 +256,54 @@ export class PostgrestStore implements IntakeStore {
       body: { update_id: u.updateId, file_id: u.fileId, file_type: u.fileType, file_size: u.fileSize },
       prefer: "return=minimal",
     });
+  }
+
+  async jackpotRecord(): Promise<RecordData> {
+    const list = (value: unknown) => (Array.isArray(value) ? value : []) as Record<string, unknown>[];
+    const chunks = (ids: string[]) => Array.from({ length: Math.ceil(ids.length / 50) }, (_, i) => `in.(${ids.slice(i * 50, i * 50 + 50).join(",")})`);
+    const heads = list(
+      await this.rest("GET", "intake_tickets", {
+        query: [["select", "id,received_at"], ["kind", "eq.TICKET"], ["rows_kept", "eq.17"], ["received_at", "gte.2026-12-11T00:00:00Z"], ["order", "received_at.desc"], ["limit", "120"]],
+      }),
+    );
+    const ids = heads.map((h) => String(h.id));
+    const rows: Record<string, unknown>[] = [];
+    const found: RecordData["found"][number][] = [];
+    for (const group of chunks(ids)) {
+      rows.push(...list(
+        await this.rest("GET", "intake_ticket_rows", {
+          query: [["select", "intake_id,position,home_team,away_team,kickoff_at,home_odds,draw_odds,away_odds,matched_fixture_id"], ["intake_id", group], ["limit", "1000"]],
+        }),
+      ));
+      try {
+        for (const f of list(await this.rest("GET", "jackpot_found_results", { query: [["select", "intake_id,position,source,outcome"], ["intake_id", group], ["limit", "1000"]] }))) {
+          found.push({ intakeId: String(f.intake_id), position: Number(f.position), source: String(f.source), outcome: String(f.outcome) });
+        }
+      } catch (error) {
+        if (!(error instanceof StoreError && error.status === 404)) throw error;
+      }
+    }
+    const results = new Map<string, string>();
+    const fixtureIds = [...new Set(rows.flatMap((r) => r.matched_fixture_id ? [String(r.matched_fixture_id)] : []))];
+    for (const group of chunks(fixtureIds)) {
+      for (const r of list(await this.rest("GET", "current_results", { query: [["select", "fixture_id,actual_outcome"], ["fixture_id", group]] }))) {
+        results.set(String(r.fixture_id), String(r.actual_outcome));
+      }
+    }
+    const price = (value: unknown) => value === null || value === undefined ? null : Number(value);
+    const reads = heads.map((h) => ({
+      intakeId: String(h.id),
+      receivedAt: String(h.received_at),
+      rows: rows.filter((r) => r.intake_id === h.id).map((r) => ({
+        position: Number(r.position),
+        home: String(r.home_team ?? ""),
+        away: String(r.away_team ?? ""),
+        kickoffAt: r.kickoff_at ? String(r.kickoff_at) : null,
+        odds: [price(r.home_odds), price(r.draw_odds), price(r.away_odds)],
+        fixtureId: r.matched_fixture_id ? String(r.matched_fixture_id) : null,
+      })),
+    }));
+    return { reads, results, found };
   }
 
   async jackpotCards(): Promise<JackpotCard[]> {
@@ -672,72 +642,6 @@ export class PostgrestStore implements IntakeStore {
 
   declineRetirement(rule: RuleRecord, updateId: number): Promise<void> {
     return this.ruleEvent(rule, "RETIRE_DECLINED", updateId);
-  }
-
-  async ticketsForDate(date: string): Promise<TicketSummary[]> {
-    const tickets = await this.rest("GET", "tickets", {
-      query: [["select", "id,ticket_kind,fixture_count"], ["ticket_date", `eq.${date}`], ["order", "created_at.asc"]],
-    });
-    if (!Array.isArray(tickets) || tickets.length === 0) return [];
-    const list = tickets as { id: string; ticket_kind: string; fixture_count: number }[];
-    const ids = list.map((t) => t.id).join(",");
-    const picks = await this.rest("GET", "ticket_arm_picks", {
-      query: [["select", "ticket_id,fixture_id,arm,arm_version,pick,adjustment,forced"], ["ticket_id", `in.(${ids})`], ["order", "created_at.asc"]],
-    });
-    const pickRows = (Array.isArray(picks) ? picks : []) as {
-      ticket_id: string;
-      fixture_id: string;
-      arm: string;
-      arm_version: string;
-      pick: string;
-      adjustment: string | null;
-      forced: boolean;
-    }[];
-    const fixtureIds = [...new Set(pickRows.map((p) => p.fixture_id))];
-    const names = new Map<string, { home: string; away: string }>();
-    if (fixtureIds.length > 0) {
-      const fixtures = await this.rest("GET", "fixtures", {
-        query: [["select", "id,home_team,away_team"], ["id", `in.(${fixtureIds.join(",")})`]],
-      });
-      for (const f of (Array.isArray(fixtures) ? fixtures : []) as { id: string; home_team: string; away_team: string }[]) {
-        names.set(f.id, { home: f.home_team, away: f.away_team });
-      }
-    }
-    return list.map((t) => ({
-      kind: t.ticket_kind,
-      fixtureCount: t.fixture_count,
-      picks: pickRows
-        .filter((p) => p.ticket_id === t.id)
-        .map((p) => ({
-          home: names.get(p.fixture_id)?.home ?? "?",
-          away: names.get(p.fixture_id)?.away ?? "?",
-          arm: p.arm,
-          armVersion: p.arm_version,
-          pick: p.pick,
-          adjustment: p.adjustment,
-          forced: p.forced,
-        })),
-    }));
-  }
-
-  async scoreboard(): Promise<ScoreRow[]> {
-    const rows = await this.rest("GET", "intake_scoreboard", { query: [["select", "*"]] });
-    return Array.isArray(rows) ? (rows as ScoreRow[]) : [];
-  }
-
-  async windowSummary(): Promise<WindowRow[]> {
-    const rows = await this.rest("GET", "intake_window_summary", { query: [["select", "*"]] });
-    return Array.isArray(rows) ? (rows as WindowRow[]) : [];
-  }
-
-  async ticketHits(): Promise<TicketHitRow[]> {
-    const rows = await this.rest("GET", "intake_ticket_hits", { query: [["select", "*"]] });
-    return Array.isArray(rows) ? (rows as TicketHitRow[]) : [];
-  }
-
-  async slateScore(): Promise<SlateScoreRow | null> {
-    const rows = await this.rest("GET", "intake_slate_score", { query: [["select", "*"]] });
-    return Array.isArray(rows) && rows.length > 0 ? (rows[0] as SlateScoreRow) : null;
   }
 
   async luckSnapshot(): Promise<LuckSnapshot | null> {

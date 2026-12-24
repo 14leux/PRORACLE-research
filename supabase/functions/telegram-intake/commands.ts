@@ -46,7 +46,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: "slate",
     usage: "/slate",
     summary:
-      `Answer my question about the upload waiting: read it as a slate, any size up to ${SLATE_MAX_ROWS} rows, matched and stored for testing models, with no frozen picks and kept off the scoreboard. With nothing waiting I ask you to send the file first.`,
+      `Answer my question about the upload waiting: read it as a slate, any size up to ${SLATE_MAX_ROWS} rows, matched and stored for testing models, with no frozen picks. With nothing waiting I ask you to send the file first.`,
     menu: "Read the waiting upload as a slate (up to 100 rows)",
   },
   {
@@ -78,24 +78,11 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: "market", usage: "/market [details [ID]|off [CONFIRM]]", summary: "Inspect market rules. /market details shows frozen lines and scores (latest or selected ID); /market off previews or confirms disabling.", menu: "Market rules or latest portfolio" },
   { name: "combine", usage: "/combine [D n] [U n] [R n] [CONFIRM]", summary: "Set complete market rules; counts 1–5, default 3.", menu: "Preview or confirm market configuration" },
   {
-    name: "today",
-    usage: "/today",
-    summary: "Show today's tickets and each arm's picks (this was /ticket before tickets and slates).",
-    menu: "Today's tickets and each arm's picks",
-  },
-  {
-    name: "scoreboard",
-    usage: "/scoreboard",
+    name: "record",
+    usage: "/record",
     summary:
-      "Hit rate of each arm and each rule on settled ticket picks, with what arms A and C picked on the same fixtures and a rough margin of error. A calibration report card, not evidence of an edge.",
-    menu: "Arm and rule hit rates on settled picks",
-  },
-  {
-    name: "eli5",
-    usage: "/eli5",
-    summary:
-      "How the picks are doing, in plain words: each arm over the last 7 and 28 days beside arm A on the same matches, and whether the two agree. Working or dropping only with at least 20 settled picks in a window and a gap from A bigger than the margin of error; otherwise too early to tell. Points out tickets with an unusually high or low hit rate. Adds a slate line once slates settle. No model call, never about stakes or profit.",
-    menu: "How the picks are doing, in plain words",
+      "The jackpot cards counted so far and the best and average score of one row of favourites on 13, 16 and 17 matches. A card counts only when all 17 results are known.",
+    menu: "Jackpot cards counted, best and average score",
   },
   { name: "help", usage: "/help", summary: "Show this list.", menu: "What I can do, limits and what I cannot do" },
 ];

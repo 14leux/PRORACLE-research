@@ -139,7 +139,7 @@ Deno.test("the routing table covers exactly the command list, so help cannot dri
 Deno.test("the Telegram menu lists exactly the slash commands, each one routable, with valid names and descriptions", () => {
   const slash = COMMANDS.filter((c) => c.usage.startsWith("/")).map((c) => c.name).sort();
   assert.deepEqual(MENU.map((m) => m.command).sort(), slash);
-  assert.ok(slash.includes("help") && slash.includes("rule") && slash.includes("scoreboard"));
+  assert.ok(slash.includes("help") && slash.includes("rule") && slash.includes("record"));
   for (const m of MENU) {
     assert.match(m.command, /^[a-z0-9_]{1,32}$/);
     assert.ok(m.description.length >= 3 && m.description.length <= 256, `description length for ${m.command}`);
@@ -645,15 +645,15 @@ Deno.test("the reply names arm B only when a rule is active", async () => {
 
 Deno.test("an internal failure gives a short generic reply, an error audit, and no retry storm", async () => {
   const kit = makeKit();
-  kit.store.failOn = "scoreboard";
-  const response = await post(kit, textMessage("/scoreboard"));
+  kit.store.failOn = "jackpotRecord";
+  const response = await post(kit, textMessage("/record"));
   assert.equal(response.status, 200);
   assert.match(kit.tg.sent.at(-1)!.text, /Something went wrong/);
   assert.ok(kit.store.audits.some((a) => a.action === "ERROR"));
   assert.ok(!kit.tg.texts.includes("forced failure"));
 });
 
-Deno.test("rules, today and scoreboard views", async () => {
+Deno.test("rules view", async () => {
   const kit = makeKit();
   await post(kit, textMessage("/rules"));
   assert.match(kit.tg.sent.at(-1)!.text, /No rule is active/);
@@ -670,61 +670,6 @@ Deno.test("rules, today and scoreboard views", async () => {
   await post(kit, textMessage("/rules"));
   assert.match(kit.tg.sent.at(-1)!.text, /Waiting for YES or NO: stop rule v10/);
   kit.store.retiring = null;
-
-  await post(kit, textMessage("/today"));
-  assert.match(kit.tg.sent.at(-1)!.text, /No tickets for 2026-11-26/);
-  const pick = (arm: string, armVersion: string, p: string, extra = {}) =>
-    ({ home: "Alpha", away: "Beta", arm, armVersion, pick: p, adjustment: null, forced: false, ...extra });
-  kit.store.tickets = [{
-    kind: "SIMULATED",
-    fixtureCount: 1,
-    picks: [
-      pick("C", "draw-score-v1", "DRAW", { forced: true }),
-      pick("B", "rule-v10", "AWAY_WIN", { adjustment: "REVERSED" }),
-      pick("A", "elo_davidson_recalibrated", "HOME_WIN"),
-      pick("B", "rule-v2", "DRAW", { adjustment: "FORCED_DRAW" }),
-    ],
-  }];
-  await post(kit, textMessage("/today"));
-  assert.match(
-    kit.tg.sent.at(-1)!.text,
-    /Simulated ticket, 1 fixtures:\n- Alpha v Beta: A home \| B2 draw \(forced\) \| B10 away \(reversed\) \| C draw \(forced\)/,
-  );
-
-  await post(kit, textMessage("/scoreboard"));
-  assert.match(kit.tg.sent.at(-1)!.text, /No settled ticket picks yet/);
-});
-
-const score = (over: Record<string, unknown>) => ({
-  ticket_kind: "SIMULATED", arm: "A", arm_version: "elo_davidson_recalibrated", tickets: 3, picks_settled: 40, picks_right: 22,
-  a_right_same_fixtures: 22, c_right_same_fixtures: 20, adjusted_settled: 0, adjusted_right: 0, a_right_on_adjusted: 0, ...over,
-});
-
-Deno.test("the scoreboard shows each rule beside A and C on the same fixtures, with sample size and a margin, one message per ticket kind", async () => {
-  const kit = makeKit();
-  kit.store.score = [
-    score({ arm: "B", arm_version: "rule-v10", picks_settled: 100, picks_right: 45, a_right_same_fixtures: 41, c_right_same_fixtures: 38, adjusted_settled: 12, adjusted_right: 5, a_right_on_adjusted: 3 }),
-    score({}),
-    score({ arm: "C", arm_version: "draw-score-v1", picks_right: 18, adjusted_settled: 10, adjusted_right: 4, a_right_on_adjusted: 6 }),
-    score({ arm: "B", arm_version: "rule-v2", picks_settled: 8, picks_right: 3, a_right_same_fixtures: 3, c_right_same_fixtures: 2 }),
-    score({ ticket_kind: "SCREENSHOT", tickets: 2, picks_settled: 10, picks_right: 6, a_right_same_fixtures: 6 }),
-  ];
-  await post(kit, textMessage("/scoreboard"));
-  assert.equal(kit.tg.sent.length, 2); // Screenshot and Simulated, so five rules cannot pass Telegram's length limit
-  const [first, second] = kit.tg.sent.map((s) => s.text);
-  assert.match(first, /calibration report card, not evidence of an edge/);
-  assert.match(first, /rough 95% margin/);
-  assert.match(first, /Screenshot tickets:\n- A \(rating model\): 6 of 10 right \(60\.0%, ±31 pts\) over 2 ticket\(s\)/);
-  assert.match(first, /Only 10 settled picks: too few to read much into/);
-  assert.doesNotMatch(second, /calibration report card/);
-  assert.match(second, /Simulated tickets:\n- A \(rating model\): 22 of 40 right \(55\.0%, ±15 pts\) over 3 ticket\(s\)/);
-  // order: A, B2, B10, C
-  const order = ["- A (", "- B2 (rule v2)", "- B10 (rule v10)", "- C ("].map((s) => second.indexOf(s));
-  assert.ok(order.every((n) => n >= 0) && [...order].sort((a, b) => a - b).join() === order.join(), `order ${order}`);
-  assert.match(second, /- B10 \(rule v10\): 45 of 100 right \(45\.0%, ±10 pts\) over 3 ticket\(s\)\n {2}Same fixtures: A 41 right, C 38 right\n {2}Where it differs from A by design: 12 settled, it was right 5 times and A 3/);
-  assert.match(second, /- C \(draw-score-v1\): 18 of 40 right \(45\.0%, ±15 pts\) over 3 ticket\(s\)\n {2}Same fixtures: A 22 right\n {2}Where it differs from A by design: 10 settled, it was right 4 times and A 6/);
-  assert.match(second, /- B2 \(rule v2\): 3 of 8 right[^\n]*\n {2}Same fixtures: A 3 right, C 2 right\n {2}It has not differed from A on a settled pick yet\n {2}Only 8 settled picks: too few/);
-  assert.ok(second.length < 4000 && first.length < 4000);
 });
 
 Deno.test("unknown text and unknown commands get a pointer to /help and cost no vision call", async () => {

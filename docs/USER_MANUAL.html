@@ -205,7 +205,7 @@ footer { padding-top: 2rem; color: var(--muted); font-size: 0.9rem; border-top: 
       <span class="chip b1">B1</span><span class="chip b2">B2</span><span class="chip b3">B3</span><span class="chip b4">B4</span><span class="chip b5">B5</span><span class="mono" style="color:var(--muted)">five slots at once</span>
     </div>
   </div>
-  <p class="say"><b>One match, everyone's pick.</b> This is what <code>/today</code> shows you (example):</p>
+  <p class="say"><b>One match, everyone's pick.</b> For each match it looks like this (example):</p>
   <div class="tablewrap"><table>
     <thead><tr><th>Match</th><th>A</th><th>B1 (2 draws)</th><th>B2 (1 upset)</th><th>C</th></tr></thead>
     <tbody>
@@ -225,13 +225,10 @@ footer { padding-top: 2rem; color: var(--muted); font-size: 0.9rem; border-top: 
       <tr><td><code>/retire 3</code></td><td>Stops rule 3, after you say YES. Its old picks stay and keep being scored.</td></tr>
       <tr><td><b>Every day, rules play too</b></td><td>The automatic daily ticket now carries your rules, so data grows on days you send nothing. (A rule that uses odds only plays on PDF tickets, because the daily ticket has no odds.)</td></tr>
       <tr><td><b>Smaller daily ticket is fine</b></td><td>Needs only 10 games, not 20. With 10 to 19 games it makes a shorter ticket instead of skipping the day.</td></tr>
-      <tr><td><code>/scoreboard</code> upgrade</td><td>Shows every player side by side, with a margin of error and a warning when there are too few results.</td></tr>
       <tr><td><b>Name memory</b></td><td>The bot remembers team-name spellings that worked before, so each PDF gets easier.</td></tr>
       <tr><td><b>Clearer replies</b></td><td>The second Telegram message no longer repeats the unmatched list, and says how many rows were left out.</td></tr>
       <tr><td><b>Ticket or slate?</b></td><td>Every file you send is now one of two things, and the bot asks which if you do not say. You answer with <code>/ticket</code> or <code>/slate</code>. See <a href="#tickets">Tickets and slates</a>.</td></tr>
-      <tr><td><code>/today</code></td><td>Shows today's tickets and every player's picks. It is the new name of what the ticket command used to do.</td></tr>
       <tr><td><b>Review after the games</b></td><td>When a ticket's games are over, the bot sends one report on how each player did.</td></tr>
-      <tr><td><code>/eli5</code></td><td>The report card in plain words.</td></tr>
     </tbody>
   </table></div>
 </section>
@@ -243,7 +240,7 @@ footer { padding-top: 2rem; color: var(--muted); font-size: 0.9rem; border-top: 
     <li>
       <div class="head"><h3>See what you can do</h3></div>
       <div class="body">
-        <div class="chat"><div class="msg me">/help</div><div class="msg bot"><small>Bot</small>What you can do: ... /ticket, /slate, /rule, /retire, YES, NO, /rules, /today, /scoreboard, /eli5 ...</div></div>
+        <div class="chat"><div class="msg me">/help</div><div class="msg bot"><small>Bot</small>What you can do: ... /ticket, /slate, /rule, /retire, YES, NO, /rules, /record ...</div></div>
         <p class="why">The new buttons (like <code>/retire</code>) show up in Telegram's menu after your first message following today's update.</p>
       </div>
     </li>
@@ -306,32 +303,21 @@ Arm B is one pick set per active rule (B3 is rule v3):
       </div>
     </li>
     <li>
-      <div class="head"><h3>Look at today's tickets</h3></div>
-      <div class="body">
-        <div class="chat"><div class="msg me">/today</div><div class="msg bot"><small>Bot</small>Simulated ticket, 20 fixtures:
-- Lions v Tigers: A home | B1 draw (forced) | B2 home | C draw (forced)
-...
-Screenshot ticket, 10 fixtures:
-...</div></div>
-      </div>
-    </li>
-    <li>
-      <div class="head"><h3>Come back later and read the report card</h3></div>
+      <div class="head"><h3>Check the jackpot record</h3></div>
       <div class="body">
         <div class="chat">
-          <div class="msg me">/scoreboard</div>
-          <div class="msg bot"><small>Bot (example numbers only)</small>Hit rates on settled picks of complete tickets (a calibration report card, not evidence of an edge). The ± is a rough 95% margin for one hit rate: a gap smaller than it is most likely noise.
+          <div class="msg me">/record</div>
+          <div class="msg bot"><small>Bot (example numbers only)</small>Jackpot record: 2/10 complete cards (only cards with all 17 results count)
+One row of favourites:
+13 matches: best 8/13, average 7.0 (prices expected 6.5)
+16 matches: best 9/16, average 8.0 (prices expected 7.6)
+17 matches: best 9/17, average 8.5 (prices expected 7.9)
 
-Simulated tickets:
-- A (rating model): 22 of 40 right (55.0%, ±15 pts) over 3 ticket(s)
-- B1 (rule v1): 21 of 40 right (52.5%, ±15 pts) over 3 ticket(s)
-  Same fixtures: A 22 right, C 20 right
-  Where it differs from A by design: 9 settled, it was right 3 times and A 4
-- C (draw-score-v1): 20 of 40 right (50.0%, ±15 pts) over 3 ticket(s)
-  Same fixtures: A 22 right
-  Where it differs from A by design: 9 settled, it was right 3 times and A 4</div>
+Cards:
+26 December: 8/13, 9/16, 9/17
+2 January: 6/13, 7/16, 8/17</div>
         </div>
-        <p class="why">Results come after the matches end and a scheduled run records them (see <a href="#when">When</a>). Until then it says "No settled ticket picks yet."</p>
+        <p class="why">A card is a 17-match slip with all its prices, sent before the first kickoff. It counts only once all 17 results are known.</p>
       </div>
     </li>
     <li>
@@ -351,7 +337,7 @@ It would no longer be used on tickets frozen from now on; its earlier picks stay
 </section>
 
 <section id="tickets">
-  <h2>Tickets and slates, the review and <code>/eli5</code></h2>
+  <h2>Tickets and slates, and the review</h2>
   <p class="say">Every photo, image file or PDF you send is one of two things. You say which, or the bot asks.</p>
   <div class="grid g2">
     <div class="card"><h3>A ticket</h3><p>A slip you declared: <b>up to 100 fixtures</b>. The bot matches the games, then locks the picks of A, C and every rule <b>before kickoff</b>. Tickets are what the report card scores.</p></div>
@@ -383,29 +369,6 @@ Reply /ticket or /slate within 60 minutes. ...</div>
       <div class="body">
         <p class="say">The ticket reply tells you its <b>last kickoff</b> and its <b>review time</b> (36 hours after the last kickoff, or sooner once every game has a result), in UTC and Nairobi time. When that comes, the bot sends <b>one report per ticket</b>: how each player did, which picks were forced or reversed, what really happened in each game, and the rating model beside the bookmakers' favourite where prices were printed. If some games have no result yet, the report says which. Each report shows when the results were read, because results can be corrected later. A ticket is reviewed once, never twice.</p>
         <p class="why">Results arrive through the scheduled runs, so a result can be up to about 12 hours late. Only tickets sent after the review was switched on are reviewed.</p>
-      </div>
-    </li>
-    <li>
-      <div class="head"><h3>The report card in plain words</h3></div>
-      <div class="body">
-        <div class="chat">
-          <div class="msg me">/eli5</div>
-          <div class="msg bot"><small>Bot (example numbers only)</small>Here is how the picks are doing, in plain words. ...
-
-Simulated tickets:
-- A, the rating model: last 7 days right 22 of 40 (55%); last 28 days right 52 of 100 (52%).
-- B1, your rule v1: last 7 days right 12 of 15 (80%); last 28 days right 64 of 100 (64%).
-  Last 7 days: Too early to tell: only 15 settled picks, and I wait for 20.
-  Last 28 days: Working: it is ahead of A by 12.0 points on the same 100 matches, more than the ±10 points of noise I allow for.
-  This week differs from the month: too early to tell over 7 days, working over 28 days. The 7-day window has only 15 settled picks.
-
-Tickets that stood out (a ticket's hit rate against the same arm's other tickets of that kind over the last 28 days):
-- Simulated ticket 2026-11-26, C: right 16 of 16 (100%), unusually high against its usual 50% over 3 other tickets (60 picks).
-About 1 ticket in 20 looks like this by chance alone, so read one as a prompt to look, not as a finding.
-
-This is a calibration report card. It is not betting advice.</div>
-        </div>
-        <p class="why">The bot looks at two windows, the <b>last 7 days</b> and the <b>last 28 days</b>, and says whether they agree. It says <b>working</b> or <b>dropping</b> only when a player has at least 20 settled picks in that window and is ahead of or behind A by more than the margin of error. Anything else is "too early to tell". It also points out any <b>ticket</b> that did unusually well or unusually badly compared with the same player's other tickets of that kind (it needs a ticket with 8 settled picks and 3 other tickets with 40 between them, and says "not enough tickets yet" until then). About 1 ticket in 20 will look unusual by luck alone, so treat it as a reason to look, not as a verdict. Once some slate games have finished, one extra line says how often the rating model's pick was right on them. It never talks about money.</p>
       </div>
     </li>
   </ol>
@@ -470,19 +433,19 @@ This is a calibration report card. It is not betting advice.</div>
     <div class="card"><h3>Only when you act</h3><p>PDF tickets, new rules, stopping rules, looking at things. Nothing else changes while you are away. On quiet days the data still grows.</p></div>
   </div>
   <div class="note"><b>Times drift.</b> GitHub sometimes starts a scheduled run late, by minutes or even an hour. The times are 05:37 and 17:37 UTC.</div>
-  <div class="good"><b>Try it tonight:</b> add your rules now. Tomorrow after 08:37, <code>/today</code> shows a daily ticket with B1, B2 ... next to A and C. The first scores appear after those games finish and a later run records them.</div>
+  <div class="good"><b>Try it tonight:</b> add your rules now. Tomorrow after 08:37, a daily ticket is frozen with B1, B2 ... next to A and C. The first scores appear after those games finish and a later run records them.</div>
   <p class="say">A rule you add late in the day first appears on the <b>next</b> day's daily ticket, because the ticket is written once and never edited. A PDF ticket uses your rules straight away.</p>
 </section>
 
 <section id="data">
   <h2>See the data</h2>
   <div class="grid g2">
-    <div class="card"><h3>In Telegram</h3><p><code>/rules</code> who is playing<br><code>/today</code> today's picks<br><code>/scoreboard</code> who is winning</p></div>
+    <div class="card"><h3>In Telegram</h3><p><code>/rules</code> who is playing<br><code>/record</code> the jackpot record</p></div>
     <div class="card"><h3>In Supabase</h3><p>Open your project, then <b>SQL Editor</b>, paste a query, press Run. Everything below only reads. Nothing here changes anything.</p></div>
   </div>
 
   <div class="sql" data-sql>
-    <div class="top"><b>Who is winning (same as /scoreboard)</b><button class="btn ghost" type="button" data-copy>Copy</button></div>
+    <div class="top"><b>Who is winning</b><button class="btn ghost" type="button" data-copy>Copy</button></div>
 <pre>select ticket_kind, arm, arm_version, tickets, picks_settled, picks_right,
        round(100.0 * picks_right / picks_settled, 1) as pct_right,
        a_right_same_fixtures, c_right_same_fixtures,
@@ -656,9 +619,7 @@ limit 30;</pre>
       <tr><td><code>/rules</code></td><td>Lists the active rules and anything waiting.</td></tr>
       <tr><td><code>/market</code></td><td>Inspect the independent market paper study. Use /market details (optionally with the report ID) to see frozen lines and scores, or /market off CONFIRM to stop new enrollment. Enrolled cards get one compact confirmation and result.</td></tr>
       <tr><td><code>/combine D U R</code></td><td>Preview the eight market paper lines. Confirm with /combine D 3 U 3 R 3 CONFIRM. Prior frozen tickets stay unchanged.</td></tr>
-      <tr><td><code>/today</code></td><td>Today's tickets and every player's picks.</td></tr>
-      <tr><td><code>/scoreboard</code></td><td>The report card, per ticket kind.</td></tr>
-      <tr><td><code>/eli5</code></td><td>The report card in plain words, over 7 and 28 days: working, dropping or too early to tell, plus any ticket that did unusually well or badly.</td></tr>
+      <tr><td><code>/record</code></td><td>The jackpot cards counted so far, with the best and average score on 13, 16 and 17 matches.</td></tr>
       <tr><td>send a PDF or photo</td><td>Say ticket or slate in the caption, or the bot asks which it is and reads nothing yet.</td></tr>
       <tr><td><code>/ticket</code></td><td>Answers "which is this?": read the waiting upload as a ticket (up to 100 fixtures, picks locked before kickoff, reviewed after the games). More than 100 is refused, never cut.</td></tr>
       <tr><td><code>/slate</code></td><td>Answers "which is this?": read the waiting upload as a slate (up to 100 fixtures, for testing the model, nothing locked, off the report card).</td></tr>
